@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **"问 AI 教练" now sends the raw ECG data instead of metrics only**: the first message in the AI coach conversation includes the local metrics, the first 20 s of the point-by-point waveform (µV, ~65 Hz decimation) and the beat-to-beat RR intervals (up to 600), so the model can actually analyse rhythm and waveform shape. The full 130 Hz file still stays on the phone; the confirm dialog and system prompt were updated to match.
 - ECG screens now note that the ECG feature only supports the Polar H10 chest strap ("仅支持 博能 Polar H10").
 
+### Documentation
+- README redesigned with the 1.13.4 UI screenshots (`docs/screenshots/`), an illustrated showcase page (`docs/index.html`) and a device-compatibility section: regular heart-rate training works with any standard BLE heart-rate device (Heart Rate Service `0x180D`) — heart-rate straps as well as watches / bands that broadcast heart rate; only ECG requires the Polar H10.
+
 ## [1.13.3] - 2026-12-23
 
 ### Fixed

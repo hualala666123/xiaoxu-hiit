@@ -131,6 +131,7 @@
     <div class="links">
       <a href="#features">特点</a>
       <a href="#screens">界面</a>
+      <a href="#devices">设备</a>
       <a href="#ai">AI 跟练</a>
       <a href="#ecg">心电图</a>
       <a href="#privacy">隐私与技术</a>
@@ -143,14 +144,14 @@
 <header class="hero">
   <div class="wrap">
     <div>
-      <span class="eyebrow">开源 · Android · Polar H10</span>
+      <span class="eyebrow">开源 · Android · BLE 心率设备</span>
       <h1>小栩 HIIT<small>Xiaoxu HIIT · 把心率训练做深的轻量 App</small></h1>
-      <p class="lead">不做臃肿的通用健身 App：围绕 Polar H10 胸带，把心率区间训练、HIIT 间歇、AI 跟练、AI 教练和单导联心电图做深做透。所有数据默认只存在手机里。</p>
+      <p class="lead">不做臃肿的通用健身 App：围绕标准 BLE 心率设备（心率带，以及支持心率广播的手表、手环），把心率区间训练、HIIT 间歇、AI 跟练、AI 教练做深做透；单导联心电图（ECG）仅支持博能 Polar H10。所有数据默认只存在手机里。</p>
       <div class="pills">
-        <span class="b">Polar H10 直连</span>
+        <span class="b">BLE 心率设备 0x180D</span>
         <span class="g">AI 跟练</span>
         <span>AI 教练</span>
-        <span class="t">心电图 ECG</span>
+        <span class="t">ECG 仅 Polar H10</span>
         <span>本地优先</span>
         <span>无广告 · 无账号</span>
         <span>MIT</span>
@@ -176,7 +177,7 @@
       <p>少而深：只围绕心率做文章，每个功能都服务于「练得准、看得懂、能调整」。</p>
     </div>
     <div class="grid3">
-      <div class="card"><div class="ico r">♥</div><h3>心率训练做深</h3><p>Polar H10 直连，阶段化心率区间、重复块模板、实时区间反馈与越界提醒、区间停留与达标统计，历史记录保留当时的心率区间快照。</p></div>
+      <div class="card"><div class="ico r">♥</div><h3>心率训练做深</h3><p>直连任何标准 BLE 心率设备（0x180D）：心率带，以及开启心率广播的手表、手环。阶段化心率区间、重复块模板、实时区间反馈与越界提醒、区间停留与达标统计。</p></div>
       <div class="card"><div class="ico b">✦</div><h3>AI 跟练：现场主判</h3><p>AI 看前几轮和剩余计划，判断这是偶发一轮没练顺，还是后面几轮都该改；可调整未开始的轮次、目标时长和恢复上限。加时与提前结束由 AI 提建议、你点头才生效。</p></div>
       <div class="card"><div class="ico g">◎</div><h3>轻量，不堆功能</h3><p>没有饮食记账、没有排行榜、没有社交；不做通用力量动作库。只把 HIIT、稳态有氧和心率复盘做到专业。</p></div>
       <div class="card"><div class="ico k">▤</div><h3>AI 教练对话</h3><p>接自己的 DeepSeek API Key：分析单次或最近 5 次训练、总结趋势、定制可一键导入的训练模板；按需联网搜索或查询本地记录，发送前可确认。</p></div>
@@ -241,6 +242,25 @@
       <tr><td>智能心率</td><td>心率进入有效区间才开始累计有效秒数，达到目标才进恢复；最长到上限</td><td>最短时长后心率回落达标可提前，否则到模板时长</td><td>想要「按心率算完成度」的标准 HIIT</td></tr>
       <tr><td>AI 跟练</td><td>AI 根据前几轮和剩余计划现场判断：收下 / 追加 / 提前收；可调整未开始轮次的目标与恢复上限</td><td>AI 按恢复回落情况延长或缩短上限</td><td>想有人盯场、动态调整强度</td></tr>
     </table>
+  </div>
+</section>
+
+<section id="devices">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>设备兼容：不绑定品牌</h2>
+      <p>常规心率训练对任何标准 BLE 心率设备（0x180D）开放；只有心电图 ECG 限定博能 Polar H10。</p>
+    </div>
+    <table class="tbl">
+      <tr><th>设备类型</th><th>常规心率训练</th><th>心电图 ECG</th><th>说明</th></tr>
+      <tr><td>标准 BLE 心率带<br>（Polar H10 及其他品牌）</td><td>✅ 支持</td><td>仅 Polar H10</td><td>胸带式读数稳定，推荐用于 HIIT 与智能心率模式</td></tr>
+      <tr><td>支持心率广播的手表 / 手环</td><td>✅ 支持</td><td>❌ 不支持</td><td>在手表 / 手环上开启「心率广播」后，App 会把它当作标准心率设备连接</td></tr>
+      <tr><td>Polar H10 胸带</td><td>✅ 支持</td><td>✅ 支持</td><td>唯一支持 Polar PMD 130 Hz 原始心电波形的设备；支持与 Polar Beat 双连接</td></tr>
+      <tr><td>仅支持私有协议、不提供 0x180D 的设备</td><td>❌ 不支持</td><td>❌ 不支持</td><td>无法被扫描和连接</td></tr>
+    </table>
+    <div class="note" style="margin-top:16px;">
+      扫描时按标准心率服务（<strong>0x180D</strong>）过滤，只列出真正在广播心率的设备；电量显示取决于设备是否提供标准电量服务（0x180F）。AI 跟练与智能心率依赖连续可信的实时心率，追求训练质量时建议优先使用心率带。
+    </div>
   </div>
 </section>
 
@@ -326,7 +346,7 @@
       </div>
       <div class="card">
         <h3>运行要求</h3>
-        <p>Android 8.0+（minSdk 26），需要蓝牙 BLE；完整功能需要 Polar H10 胸带；AI 功能需要自备 DeepSeek API Key 和网络。</p>
+        <p>Android 8.0+（minSdk 26），需要蓝牙 BLE 与一台标准 BLE 心率设备（心率带，或开启心率广播的手表 / 手环）；心电图 ECG 仅支持博能 Polar H10；AI 功能需要自备 DeepSeek API Key 和网络。</p>
       </div>
     </div>
     <div class="note" style="margin-top:16px;">
