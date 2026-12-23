@@ -7,6 +7,7 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import dev.bri.polarbear.data.model.BlockPhase
+import dev.bri.polarbear.data.model.EcgRecord
 import dev.bri.polarbear.data.model.HrSample
 import dev.bri.polarbear.data.model.HrZone
 import dev.bri.polarbear.data.model.SessionPhaseRecord
@@ -14,10 +15,6 @@ import dev.bri.polarbear.data.model.TemplateSequenceItem
 import dev.bri.polarbear.data.model.WorkoutSession
 import dev.bri.polarbear.data.model.WorkoutTemplate
 import dev.bri.polarbear.data.model.ZoneSnapshot
-import dev.bri.polarbear.util.defaultZones
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 
 @Database(
     entities = [
@@ -29,14 +26,16 @@ import kotlinx.coroutines.launch
         ZoneSnapshot::class,
         HrSample::class,
         SessionPhaseRecord::class,
+        EcgRecord::class,
     ],
-    version = 4,
+    version = 10,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun hrZoneDao(): HrZoneDao
     abstract fun workoutTemplateDao(): WorkoutTemplateDao
     abstract fun workoutSessionDao(): WorkoutSessionDao
+    abstract fun ecgRecordDao(): EcgRecordDao
 
     companion object {
         @Volatile private var INSTANCE: AppDatabase? = null
@@ -221,6 +220,117 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        // v5: summary stats on workout_sessions (duration, avg/max HR, rounds, high-intensity time)
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE workout_sessions ADD COLUMN durationSeconds INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE workout_sessions ADD COLUMN avgHr INTEGER")
+                db.execSQL("ALTER TABLE workout_sessions ADD COLUMN maxHr INTEGER")
+                db.execSQL("ALTER TABLE workout_sessions ADD COLUMN maxHrUsed INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE workout_sessions ADD COLUMN completedRounds INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE workout_sessions ADD COLUMN totalRounds INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE workout_sessions ADD COLUMN highPlannedSeconds INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE workout_sessions ADD COLUMN highInZoneSeconds INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        // v6: customizable zones -> snapshot pct ranges, per-phase zone key, template summary
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE zone_snapshots ADD COLUMN lowPct INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE zone_snapshots ADD COLUMN highPct INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE session_phase_records ADD COLUMN zoneKey TEXT")
+                db.execSQL("ALTER TABLE workout_sessions ADD COLUMN templateSummary TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        // v7: smart mode metadata on sessions and effective seconds per phase
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE workout_sessions ADD COLUMN mode TEXT NOT NULL DEFAULT 'STANDARD'")
+                db.execSQL("ALTER TABLE workout_sessions ADD COLUMN smartTargetPct INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE workout_sessions ADD COLUMN smartThresholdPct INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    "ALTER TABLE session_phase_records ADD COLUMN effectiveSeconds INTEGER NOT NULL DEFAULT 0"
+                )
+            }
+        }
+
+        // v8: AI follow mode per-phase target / adjustment / source / peak heart rate
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE session_phase_records ADD COLUMN targetEffectiveSeconds INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE session_phase_records ADD COLUMN aiAdjustSeconds INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL("ALTER TABLE session_phase_records ADD COLUMN aiSource TEXT")
+                db.execSQL("ALTER TABLE session_phase_records ADD COLUMN peakBpm INTEGER")
+            }
+        }
+
+        // v9: backfill legacy durationSeconds (v5 rows defaulted to 0 and were hidden from the
+        // history list) and store the effective zone thresholds used by each phase.
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE session_phase_records ADD COLUMN zoneLowPct INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE session_phase_records ADD COLUMN zoneHighPct INTEGER NOT NULL DEFAULT 0"
+                )
+                // Prefer the sum of recorded phase durations; fall back to wall-clock elapsed
+                // when a legacy row has no phase records at all.
+                db.execSQL(
+                    """
+                    UPDATE workout_sessions
+                    SET durationSeconds = CASE
+                        WHEN COALESCE((SELECT SUM(actualDurationSeconds) FROM session_phase_records
+                                       WHERE sessionId = workout_sessions.id), 0) > 0
+                            THEN (SELECT SUM(actualDurationSeconds) FROM session_phase_records
+                                  WHERE sessionId = workout_sessions.id)
+                        WHEN endedAt > startedAt THEN (endedAt - startedAt) / 1000
+                        ELSE durationSeconds
+                    END
+                    WHERE durationSeconds = 0
+                    """.trimIndent()
+                )
+            }
+        }
+
+        // v10: experimental ECG recordings (metadata only; raw waveform stored in a file)
+        private val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS ecg_records (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        startedAt INTEGER NOT NULL,
+                        durationMs INTEGER NOT NULL,
+                        sampleRate INTEGER NOT NULL,
+                        sampleCount INTEGER NOT NULL,
+                        beatCount INTEGER NOT NULL DEFAULT 0,
+                        avgHr INTEGER,
+                        minHr INTEGER,
+                        maxHr INTEGER,
+                        rmssdMs REAL,
+                        sdnnMs REAL,
+                        noisePct REAL,
+                        irregularPct REAL,
+                        quality TEXT NOT NULL,
+                        filePath TEXT NOT NULL,
+                        aiStatus TEXT NOT NULL,
+                        aiTitle TEXT,
+                        aiBody TEXT,
+                        aiBasis TEXT,
+                        aiError TEXT
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -228,34 +338,12 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "polar_phases.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
-                    .addCallback(SeedCallback())
+                    .addMigrations(
+                        MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7,
+                        MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10,
+                    )
                     .build()
                     .also { INSTANCE = it }
             }
-    }
-
-    private class SeedCallback : Callback() {
-        override fun onCreate(db: SupportSQLiteDatabase) {
-            super.onCreate(db)
-            INSTANCE?.let { database ->
-                CoroutineScope(Dispatchers.IO).launch {
-                    val dao = database.hrZoneDao()
-                    if (dao.count() == 0) {
-                        defaultZones().forEachIndexed { index, zone ->
-                            dao.insert(
-                                HrZone(
-                                    name = zone.name,
-                                    colorArgb = zone.colorArgb,
-                                    bpmMin = zone.bpmMin,
-                                    bpmMax = zone.bpmMax,
-                                    sortOrder = index,
-                                )
-                            )
-                        }
-                    }
-                }
-            }
-        }
     }
 }

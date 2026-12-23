@@ -1,11 +1,38 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  Icon A · 心电闪电: red heart + white ECG line + AI spark.
+  Drawn in the original 512-unit space, then scaled (k = 0.1348) about the glyph's own bounding
+  centre (259.5, 257) and mapped to the centre of the 108dp adaptive canvas, so every corner —
+  including the spark's tip — stays inside the 66dp circular safe zone and the 72dp crop that
+  launchers apply.
+-->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M54,76 C54,76 24,56 24,38 C24,27 33,19 43,19 C49,19 54,24 54,24
-                          C54,24 59,19 65,19 C75,19 84,27 84,38 C84,56 54,76 54,76 Z" />
+    <group
+        android:pivotX="259.5"
+        android:pivotY="257"
+        android:scaleX="0.1348"
+        android:scaleY="0.1348"
+        android:translateX="-205.5"
+        android:translateY="-203">
+        <!-- heart -->
+        <path
+            android:fillColor="#E24B4A"
+            android:pathData="M256,430 C202,392 100,322 100,218 C100,154 148,108 202,108 C234,108 250,124 256,144 C262,124 278,108 310,108 C364,108 412,154 412,218 C412,322 310,392 256,430 Z" />
+        <!-- ECG line -->
+        <path
+            android:fillColor="#00000000"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="26"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:pathData="M84,264 L156,264 L190,222 L228,326 L264,178 L298,296 L328,264 L428,264" />
+        <!-- AI spark -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M392,84 C396,120 412,136 448,140 C412,144 396,160 392,196 C388,160 372,144 336,140 C372,136 388,120 392,84 Z" />
+    </group>
 </vector>

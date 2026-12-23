@@ -2,14 +2,16 @@ package dev.bri.polarbear.viewmodel
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
-import dev.bri.polarbear.ble.BleManager
+import dev.bri.polarbear.PolarBearApp
 import dev.bri.polarbear.ble.BleUiState
 import dev.bri.polarbear.ble.ScannedDevice
 import kotlinx.coroutines.flow.StateFlow
 
 class BleViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val bleManager = BleManager(application)
+    // Shared with WorkoutExecutionViewModel through the application so there is only one GATT
+    // connection and the workout session receives HR updates even when the UI is not resumed.
+    private val bleManager = (application as PolarBearApp).bleManager
     val state: StateFlow<BleUiState> = bleManager.state
 
     init {
@@ -23,6 +25,7 @@ class BleViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
-        bleManager.close()
+        // The manager is app-scoped (a workout may still be running); do not close the GATT
+        // connection when this Activity-scoped ViewModel goes away.
     }
 }

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Polar Bear</string>
-    <string name="workout_notification_channel">Active workout</string>
-    <string name="workout_notification_title">Workout in progress</string>
-    <string name="workout_notification_text">Phase timer and heart rate tracking are running.</string>
+    <string name="app_name">小栩HIIT心率助手</string>
+    <string name="workout_notification_channel">进行中的训练</string>
+    <string name="workout_notification_title">训练进行中</string>
+    <string name="workout_notification_text">阶段计时和心率监测正在运行。</string>
 </resources>

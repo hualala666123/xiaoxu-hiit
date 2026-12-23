@@ -5,6 +5,127 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.13.4] - 2026-12-23
+
+### Added
+- **One-shot AI summary on the ECG detail page** ("AI 总结一下"): sends the raw-data payload (local metrics + first 20 s of the waveform decimated to ~65 Hz + beat-to-beat RR intervals) and stores a short title / conclusion / bullet points on the record; can be re-run with "重新总结".
+- **ECG history records can now be deleted**: "删除" on each record card in the history list and in the detail page top bar, with a confirmation dialog; removes the raw waveform file, metadata and stored AI summary from the phone.
+
+### Changed
+- **"问 AI 教练" now sends the raw ECG data instead of metrics only**: the first message in the AI coach conversation includes the local metrics, the first 20 s of the point-by-point waveform (µV, ~65 Hz decimation) and the beat-to-beat RR intervals (up to 600), so the model can actually analyse rhythm and waveform shape. The full 130 Hz file still stays on the phone; the confirm dialog and system prompt were updated to match.
+- ECG screens now note that the ECG feature only supports the Polar H10 chest strap ("仅支持 博能 Polar H10").
+
+## [1.13.3] - 2026-12-23
+
+### Fixed
+- **Live ECG screen flickered between values and "等待信号" / "--"**: the ticker only computed the live analysis every 5th tick and overwrote bpm / RR / signal quality with null on the ticks in between. The analysis is now cached between runs (every ~300 ms), values are held for up to 4 s while the window is momentarily unreliable, and the waveform uses a smoothed vertical scale instead of re-scaling to each window's peak, so the trace and numbers no longer jump.
+- Live waveform updates at ~20 fps for smoother scrolling.
+
+### Changed
+- **ECG AI interpretation now happens in the AI coach as a conversation**: the ECG detail page no longer runs a one-shot interpretation card. Tapping "问 AI 教练" opens the AI coach chat with the record's local metrics (time, duration, sampling, signal quality, noise/irregular ratios, HR, RMSSD/SDNN) as the first message, and the user can keep asking follow-up questions in the same conversation. Raw waveforms are still never uploaded; the AI system prompt now includes ECG guidance (single-lead, not a medical diagnosis, advise seeing a doctor for symptoms).
+- ECG record list no longer shows the old per-record AI status / "已解读" filter (interpretation lives in AI coach conversations now).
+
+## [1.13.2] - 2026-12-23
+
+### Fixed
+- **ECG start failed with "参数错误" (status 5)**: the H10 only advertises sample rate (130) and resolution (14) in its ECG settings response, and rejects a start command that also carries range or channel entries. The start command now serializes only the settings entries the device actually advertised (matching Polar's SDK `maxSettings()` behavior); the fallback command is the known-good `02 00 00 01 82 00 01 01 0E 00`.
+- H10 acknowledges the start write after ~1.4 s, so the CP write watchdog (now 4 s) no longer fires early; the settings / start command timeouts were raised to 3 s / 4 s.
+- A CP write rejected by the Android GATT stack while another operation is finishing (e.g. right after connecting) is now retried up to 10 times at 150 ms instead of failing the start immediately.
+
+## [1.13.1] - 2026-12-23
+
+### Fixed
+- **ECG stream always timed out**: the H10 PMD Control Point is an indicate-only characteristic, but the app wrote the notification CCCD value (0x0100) to it, so control-point responses (settings / start replies) never arrived. The CCCD value is now chosen from the characteristic properties (indication for PMD CP, notification for HR and PMD Data), and the stream starts as expected.
+- **Entering ECG while already connected could trigger a reconnect**: `tryAutoReconnect()` is now a no-op when a connection is already established or in progress, instead of opening a second GATT connection and replacing the live one.
+- Request a larger ATT MTU (232) right after connecting (with a discovery fallback timer) so H10 PMD frames are not fragmented at 130 Hz.
+- Added a CP write watchdog so a lost `onCharacteristicWrite` callback can no longer leave the PMD command queue stuck and every retry timing out.
+- The ECG screen now auto-starts the stream when the strap finishes connecting while the page is open, shows "正在启动心电数据流…" while starting, and offers "重新连接心率带" when the connected strap has no usable PMD service.
+
+### Added
+- **Sensor debug log** (更多功能 → 传感器调试日志) is now functional: it records BLE connection events, characteristic properties, CCCD writes, PMD control commands/responses (hex) and ECG data frame counts in memory, with copy and clear actions.
+
+## [1.13.0] - 2026-12-23
+
+### Added
+- **More features page** (top bar "更多" on the home screen): experimental features live here instead of cluttering the training flow.
+- **ECG (experimental)** for Polar H10: connects to the Polar PMD private GATT service (control point + data notifications), queries the H10 ECG measurement settings (130 Hz, 14-bit, ±20000 µV, 1 channel), starts the online ECG stream, and records the raw waveform locally as 16-bit little-endian µV samples in `filesDir/ecg/` with metadata in Room (database v10).
+- Live ECG screen with real-time waveform, contact/signal quality, current HR and RR interval; recording supports pause/resume, keeps running in the background via a foreground service with a persistent notification, auto-stops at 10 minutes, and ignores recordings shorter than 2 seconds.
+- Local ECG analysis: baseline removal, derivative-energy R-peak detection with multi-threshold refinement, RR filtering, average/min/max HR, RMSSD, SDNN, noise ratio, irregular-rhythm ratio and signal quality (GOOD/FAIR/POOR).
+- ECG record list (7-day and interpreted filters, waveform thumbnails), detail screen with 10-second scrollable waveform and whole-record envelope, CSV export, and optional AI interpretation that sends only locally extracted metrics to DeepSeek and stores the returned title/summary/basis.
+- Placeholder entries for planned experimental features (resonant breathing, post-workout HRR, resting HR measurement) and sensor debug log, each showing a "still in planning" notice.
+- Unit tests for the PMD protocol layer (commands, settings TLV, control responses, ECG frame decoding) and the ECG analysis pipeline.
+
+### Notes
+- Single-lead ECG is for training and recovery reference only and is not a medical diagnosis. The H10 PMD ECG stream has been implemented against Polar's official protocol documentation and SDK sources; real-device verification on a Polar H10 is still pending.
+
+## [1.12.2] - 2026-12-23
+
+### Added
+- Aerobic AI checkpoints now present an explicit choice card when the effective target is reached (or when the coach suggests an early finish): the AI/local rule gives its judgement and two options, e.g. extend to a new target / end here, or end this workout / continue a few more minutes. Extension and finishing only apply after the user taps a button.
+
+### Fixed
+- The AI follow "初始目标" setting now also controls the aerobic effective target (e.g. 80% → 90%), including the target display, extension scaling and previews; previously aerobic always used a hardcoded 80%. Fixed-duration mode still uses the template duration.
+
+## [1.12.1] - 2026-12-23
+
+### Added
+- AI follow checkpoints for long-interval blocks now include recent completed rounds and the remaining plan in the same request, so the AI can judge a cross-round trend and adjust unstarted rounds of the current block.
+- Optional `remaining_plan` in the checkpoint response: add/remove unstarted rounds, or adjust the target, intensity band or recovery cap for unstarted rounds of that block. Target/intensity/recovery changes are stored on those phases only and do not rewrite the session-wide policy.
+
+### Changed
+- Cross-round evaluation runs once per round on long-interval blocks (all hard phases over 60 s) from the second completed round onward, sharing the existing checkpoint busy/deduplication rules; two rounds are the minimum context, not a local trigger threshold.
+- A remaining-plan change is applied atomically with the current-phase action using the latest snapshot; current-phase extension and added rounds share the existing hard-work budget, and a clipped combination that cannot keep its intent is not applied.
+- Removing all remaining rounds without later content is rejected instead of silently ending the workout; early finish still needs confirmation.
+
+## [1.12.0] - 2026-12-22
+
+### Added
+- AI aerobic cruise with trend-aware guidance, optional fixed time, and local high-HR protection; effective-time training remains the default.
+- Per-bout HR and 30/60-second recovery review, with curves aligned at work or recovery start, comparing this workout or a previous matching record.
+- Optional bounded opening warm-up and local-only recovery baseline from at least three matching sessions.
+
+### Changed
+- AI short intervals (up to 60 seconds) use template timing without chasing an effective-time target; the safety guard and future-round edits still apply.
+- Round adjustment feedback reflects the actual block and the tail rounds removed; the original round and hard-work budgets remain in place.
+
+## [1.11.2] - 2026-12-22
+
+### Fixed
+- A late heart-rate packet no longer resets the high-heart-rate guard or recovery progress while the latest qualifying reading is still fresh. Missing packets never count toward either threshold; a non-qualifying reading, signal loss, or workout pause resets progress.
+
+## [1.11.1] - 2026-12-22
+
+### Fixed
+- Heart rate no longer flickers between valid and "signal interrupted" once per second: a timer second without a new packet keeps the still-fresh reading for display/zone status and only skips effective/recovery/safety accumulation.
+- Home screen "waiting for heart rate" no longer flashes right after each packet because its 1 s tick could be behind the packet timestamp.
+
+## [1.11.0] - 2026-12-22
+
+### Added
+- Interrupted-workout draft: finished phases are checkpointed during a workout; after a process kill the app offers to save them as an interrupted record or discard them (no auto-resume, no HR curve in the draft).
+- TCX and CSV export on the session detail screen.
+- History filters (7/30 days, mode) and a 7-day summary card.
+- Template duplication; unsaved-changes confirmation when leaving the template editor.
+- Phase outcome details on the record page (target / time-up / early finish / safety cut / skipped, effective zone range, effective vs target seconds).
+
+### Changed
+- AI follow default target scale restored to 100%; AI can still add/remove unstarted rounds via chat (up to 5 per request, +100% per session, total hard time ≤ 200%).
+- BLE heart-rate freshness (3 s window, one packet credited per second) is owned by the workout session; stale or missing readings stop in-zone/recovery accumulation and show "signal interrupted".
+- Aerobic hard cap is enforced locally regardless of pending AI checkpoints or confirmation cards; offline near-cap no longer ends early.
+- AI requests and confirmation cards are bound to pause/phase/plan revisions; delayed replies are dropped and re-validated before applying.
+- Room saves use one transaction; a failed save keeps the draft and offers retry or explicit discard.
+- Completion statuses distinguish target met, time up, early finish, safety cut and skipped; completed rounds require all planned phases of that round; AI hard-work denominator includes unexecuted phases.
+- Local data/auto-summary switches for AI chat default to off, with clearer send-boundary notes.
+- Template editor and importer share one validator (repeat 1–60, total 3–180 min) with explicit save errors.
+
+### Fixed
+- High-HR safety guard counts consecutive fresh readings instead of a historical peak.
+- AI `shorten_recovery` only lowers the recovery cap and can no longer skip the local heart-rate-drop check.
+- Unknown AI actions or extend/walk replies missing `add_seconds` are rejected instead of being clamped into adjustments.
+- Legacy sessions with zero duration are backfilled on migration and no longer hidden from history.
+- Foreground service no longer restarts with a fake "workout running" notification after process death.
+- Home screen distinguishes "connected" from "receiving heart rate"; max-HR test requires a fresh reading; notification-permission denial shows a return-to-workout explanation.
+
 ## [Unreleased]
 
 ### Added

@@ -12,27 +12,20 @@ import dev.bri.polarbear.data.model.ZoneSnapshot
 class SessionRepository(private val dao: WorkoutSessionDao) {
     fun observeAll(): Flow<List<WorkoutSession>> = dao.observeAll()
 
+    fun observeSession(id: Long): Flow<WorkoutSession?> = dao.observeById(id)
+
     fun observeWithDetails(id: Long): Flow<WorkoutSessionWithDetails?> =
         dao.observeWithDetails(id).map { it.firstOrNull() }
+
+    suspend fun recentComparable(name: String, summary: String, before: Long): List<WorkoutSessionWithDetails> =
+        dao.recentComparable(name, summary, before)
 
     suspend fun save(
         session: WorkoutSession,
         zoneSnapshots: List<ZoneSnapshot>,
         hrSamples: List<HrSample>,
         phaseRecords: List<SessionPhaseRecord>,
-    ): Long {
-        val sessionId = dao.insertSession(session)
-        if (zoneSnapshots.isNotEmpty()) {
-            dao.insertZoneSnapshots(zoneSnapshots.map { it.copy(sessionId = sessionId) })
-        }
-        if (hrSamples.isNotEmpty()) {
-            dao.insertHrSamples(hrSamples.map { it.copy(sessionId = sessionId) })
-        }
-        if (phaseRecords.isNotEmpty()) {
-            dao.insertPhaseRecords(phaseRecords.map { it.copy(sessionId = sessionId) })
-        }
-        return sessionId
-    }
+    ): Long = dao.saveSession(session, zoneSnapshots, hrSamples, phaseRecords)
 
     suspend fun delete(id: Long) = dao.deleteById(id)
 }

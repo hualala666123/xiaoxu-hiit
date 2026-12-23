@@ -21,6 +21,12 @@ class WorkoutForegroundService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // A null intent means the system restarted a killed process: never show a fake
+        // "workout running" notification when no session is actually alive.
+        if (intent == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         val notification = WorkoutNotifier.buildOngoing(this)
         ServiceCompat.startForeground(
             this,
@@ -34,7 +40,7 @@ class WorkoutForegroundService : Service() {
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PolarBear:Workout")
                 .apply { acquire(WAKE_LOCK_TIMEOUT_MS) }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {

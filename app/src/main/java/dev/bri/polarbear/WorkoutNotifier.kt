@@ -1,5 +1,7 @@
 package dev.bri.polarbear
 
+import dev.bri.polarbear.util.Loc
+
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
@@ -11,15 +13,15 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import dev.bri.polarbear.data.model.HrZone
-import dev.bri.polarbear.viewmodel.ExecutionPhase
+import dev.bri.polarbear.util.formatMinSec
 import dev.bri.polarbear.viewmodel.WorkoutState
-import dev.bri.polarbear.viewmodel.ZoneCompliance
+import dev.bri.polarbear.viewmodel.ZoneStatus
+import dev.bri.polarbear.workout.ZoneSlot
 
 /**
  * Status-bar presentation of a running workout:
- *  - one silent, ongoing notification with current zone + remaining time
- *  - short heads-up alerts on phase change (what comes next) and when leaving the target zone
+ *  - one silent, ongoing notification with the current phase, bpm and remaining time
+ *  - short heads-up alerts on phase change and when leaving the target zone
  */
 object WorkoutNotifier {
     const val ONGOING_ID = 1
@@ -31,12 +33,12 @@ object WorkoutNotifier {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = context.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_ONGOING, "Workout status", NotificationManager.IMPORTANCE_LOW)
-                .apply { description = "Current zone and remaining time" }
+            NotificationChannel(CHANNEL_ONGOING, Loc.tr("训练状态"), NotificationManager.IMPORTANCE_LOW)
+                .apply { description = Loc.tr("当前阶段、心率和剩余时间") }
         )
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_ALERT, "Workout alerts", NotificationManager.IMPORTANCE_HIGH)
-                .apply { description = "Phase changes and zone warnings" }
+            NotificationChannel(CHANNEL_ALERT, Loc.tr("训练提醒"), NotificationManager.IMPORTANCE_HIGH)
+                .apply { description = Loc.tr("阶段切换与心率区间提醒") }
         )
     }
 
@@ -52,19 +54,40 @@ object WorkoutNotifier {
             .setContentIntent(openAppIntent(context))
         if (state == null) {
             return builder
-                .setContentTitle(context.getString(R.string.workout_notification_title))
-                .setContentText(context.getString(R.string.workout_notification_text))
+                .setContentTitle(Loc.tr("训练进行中"))
+                .setContentText(Loc.tr("阶段计时和心率监测正在运行。"))
                 .build()
         }
         val phase = state.current
-        val next = state.plan.getOrNull(state.currentIndex + 1)
-        val time = formatMinSec(state.remainingSeconds) + if (state.isPaused) " (paused)" else ""
+        val time = formatMinSec(state.remainingSeconds) + if (state.isPaused) Loc.tr("（已暂停）") else ""
         val bpm = state.currentBpm?.let { "$it bpm" } ?: "-- bpm"
-        val nextText = next?.let { "Next: ${it.name}" } ?: "Last phase"
+        val nextText = state.next?.let { Loc.tr("下一阶段：{0}", Loc.tr(it.name)) } ?: Loc.tr("最后阶段")
+        if (state.isAdaptive && phase.zone == ZoneSlot.HARD && !state.timedShortInterval) {
+            return builder
+                .setContentTitle(
+                    Loc.tr("{0} · 已累计 {1} / ", Loc.tr(phase.name), formatMinSec(state.effectiveSeconds)) +
+                        formatMinSec(state.targetEffectiveSeconds) +
+                        (if (state.isPaused) Loc.tr("（已暂停）") else "")
+                )
+                .setContentText(Loc.tr("{0} · 有效 {1}–{2} bpm · {3}", bpm, state.bpmLow, state.bpmHigh, nextText))
+                .setSubText(Loc.tr(state.templateName))
+                .build()
+        }
+        if (state.isAdaptive && phase.zone == ZoneSlot.RECOVERY && state.recoveryEarlyExitAllowed) {
+            return builder
+                .setContentTitle(
+                    Loc.tr("{0} · 连续 {1} / ", Loc.tr(phase.name), formatMinSec(state.recoveryStableSeconds)) +
+                        formatMinSec(state.recoveryStableTargetSeconds) +
+                        (if (state.isPaused) Loc.tr("（已暂停）") else "")
+                )
+                .setContentText(Loc.tr("{0} · 最长 {1} · {2}", bpm, formatMinSec(state.remainingSeconds), nextText))
+                .setSubText(Loc.tr(state.templateName))
+                .build()
+        }
         return builder
-            .setContentTitle("${zoneLabel(phase.targetZones)} · $time left")
-            .setContentText("${phase.name} · $bpm · $nextText")
-            .setSubText(state.templateName)
+            .setContentTitle(Loc.tr("{0} · 剩余 {1}", Loc.tr(phase.name), time))
+            .setContentText(Loc.tr("{0} · 目标 {1}–{2} bpm · {3}", bpm, state.bpmLow, state.bpmHigh, nextText))
+            .setSubText(Loc.tr(state.templateName))
             .build()
     }
 
@@ -72,17 +95,24 @@ object WorkoutNotifier {
         notify(context, ONGOING_ID, buildOngoing(context, state))
     }
 
-    fun phaseChanged(context: Context, phase: ExecutionPhase, next: ExecutionPhase?) {
+    fun phaseChanged(
+        context: Context,
+        phaseName: String,
+        durationSeconds: Int,
+        lowBpm: Int,
+        highBpm: Int,
+        nextName: String?,
+    ) {
         val text = buildString {
-            append(zoneLabel(phase.targetZones)).append(" · ").append(formatMinSec(phase.durationSeconds))
-            if (next != null) append(" — then ${next.name}")
+            append(Loc.tr("目标 {0}–{1} bpm · {2}", lowBpm, highBpm, formatMinSec(durationSeconds)))
+            if (nextName != null) append(Loc.tr(" — 然后 {0}", nextName))
         }
-        alert(context, "Now: ${phase.name}", text)
+        alert(context, Loc.tr("当前：{0}", Loc.tr(phaseName)), text)
     }
 
-    fun outOfZone(context: Context, compliance: ZoneCompliance, zones: List<HrZone>) {
-        val title = if (compliance == ZoneCompliance.TOO_HIGH) "▲ Heart rate too high" else "▼ Heart rate too low"
-        alert(context, title, "Target: ${zoneLabel(zones)}")
+    fun outOfZone(context: Context, status: ZoneStatus, lowBpm: Int, highBpm: Int) {
+        val title = if (status == ZoneStatus.TOO_HIGH) Loc.tr("▲ 心率偏高") else Loc.tr("▼ 心率偏低")
+        alert(context, title, Loc.tr("目标区间：{0}–{1} bpm", lowBpm, highBpm))
     }
 
     fun cancelAll(context: Context) {
@@ -113,11 +143,6 @@ object WorkoutNotifier {
         ) return
         context.getSystemService(NotificationManager::class.java).notify(id, notification)
     }
-
-    private fun zoneLabel(zones: List<HrZone>): String =
-        if (zones.isEmpty()) "No target zone" else zones.joinToString(" / ") { it.name }
-
-    private fun formatMinSec(seconds: Int): String = "%d:%02d".format(seconds / 60, seconds % 60)
 
     private fun openAppIntent(context: Context): PendingIntent {
         val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)

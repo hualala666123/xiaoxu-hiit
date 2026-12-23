@@ -23,4 +23,7 @@ data class ZoneSnapshot(
     val bpmMin: Int,
     val bpmMax: Int,
     val sortOrder: Int,
+    // Percentage range of the zone at the time of the workout, added in v6
+    val lowPct: Int = 0,
+    val highPct: Int = 0,
 )

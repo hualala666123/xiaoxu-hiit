@@ -1,0 +1,38 @@
+NOTICE
+
+Xiaoxu HIIT (小栩 HIIT)
+https://github.com/hualala666123/xiaoxu-hiit
+
+This project is a derivative work based on Polar Bear:
+  https://github.com/bri-b-dev/polar-bear
+  Author: bri-b-dev
+  Upstream commit: 3f7b3eb8ecc3b756d03d15b94bafece28dff8ebf (v0.9.0 era)
+
+The upstream repository is publicly available and its README displays an MIT
+license badge, although no LICENSE file was present in the upstream repository
+at the time this derivative was created. We thank bri-b-dev for open-sourcing
+the original Polar Bear project. The original code and this derivative are
+distributed under the MIT License (see LICENSE).
+
+What was kept from the upstream project (unchanged or adapted):
+  - BLE connection and Polar H10 heart-rate collection (ble/)
+  - Heart-rate zones, workout templates and template editing
+  - Workout execution engine, phase timing and zone alerts
+  - Room database, session history and zone snapshots
+  - Requirements and planning documents (docs/requirements-spec.md, docs/plan/)
+  - Package name dev.bri.polarbear and overall project layout
+
+What was changed or added in this derivative:
+  - Rebuilt UI (Jetpack Compose) and navigation
+  - AI follow (cross-round adaptation), AI coach chat, AI ECG summary
+  - Multi-language support
+  - Experimental ECG recording/analysis via Polar PMD (ecg/, ble/PolarPmd.kt)
+  - More-features page, sensor debug log, unit tests
+
+Third-party open-source libraries used (build-time / runtime):
+  - AndroidX Core KTX, Lifecycle, Activity Compose, Navigation Compose,
+    Room, Jetpack Compose, Material 3 — Apache License 2.0
+  - Accompanist Permissions — Apache License 2.0
+  - Kotlin standard library — Apache License 2.0
+  - JUnit 4 (tests only) — Eclipse Public License 1.0
+  - org.json (tests only; Android provides org.json at runtime) — JSON License
