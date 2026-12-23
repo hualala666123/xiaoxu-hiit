@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>小栩 HIIT · 把心率训练做深的轻量 Android App</title>
+<style>
+  :root{
+    --paper:#FFFFFF; --card:#F5F4EF; --card2:#F1EFE8; --page:#F7F6F2;
+    --ink:#1F1F1E; --ink2:#6F6F6B; --ink3:#9A9A95; --dark:#2C2C2A;
+    --hair:rgba(0,0,0,.09); --hair2:rgba(0,0,0,.18);
+    --green:#639922; --greenD:#3B6D11; --greenBg:#EAF3DE;
+    --blue:#378ADD; --blueD:#185FA5; --blueBg:#E6F1FB; --blueText:#0C2F4A;
+    --red:#E24B4A; --redD:#A32D2D; --redBg:#FCEBEB;
+    --amberText:#854F0B; --amberBg:#FAEEDA;
+    --teal:#0E9384; --tealD:#0B6B60; --tealBg:#E3F4F1;
+  }
+  *{box-sizing:border-box;}
+  html{scroll-behavior:smooth;}
+  body{margin:0; background:var(--page); color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    line-height:1.65; -webkit-font-smoothing:antialiased;}
+  a{color:inherit; text-decoration:none;}
+  .wrap{max-width:1080px; margin:0 auto; padding:0 24px;}
+  nav{position:sticky; top:0; z-index:20; background:rgba(247,246,242,.88); backdrop-filter:blur(12px); border-bottom:1px solid var(--hair);}
+  nav .wrap{display:flex; align-items:center; gap:22px; height:58px;}
+  .brand{display:flex; align-items:center; gap:9px; font-weight:600; font-size:15px;}
+  .logo{width:28px; height:28px; border-radius:9px; background:var(--dark); display:flex; align-items:center; justify-content:center; color:#fff; font-size:14px;}
+  nav .links{display:flex; gap:18px; font-size:13px; color:var(--ink2); margin-left:auto;}
+  nav .links a:hover{color:var(--ink);}
+  nav .gh{font-size:13px; font-weight:500; padding:6px 12px; border:1px solid var(--hair2); border-radius:50px; background:#fff;}
+
+  /* hero */
+  .hero{padding:56px 0 40px;}
+  .hero .wrap{display:grid; grid-template-columns:1.15fr .85fr; gap:44px; align-items:center;}
+  .eyebrow{display:inline-block; font-size:12px; font-weight:500; color:var(--blueD); background:var(--blueBg); border-radius:50px; padding:4px 11px; margin-bottom:16px;}
+  h1{font-size:44px; line-height:1.15; margin:0 0 14px; letter-spacing:-.5px; font-weight:700;}
+  h1 small{display:block; font-size:15px; font-weight:500; color:var(--ink3); letter-spacing:0; margin-top:8px;}
+  .lead{font-size:16px; color:var(--ink2); margin:0 0 20px; max-width:560px;}
+  .pills{display:flex; flex-wrap:wrap; gap:8px; margin-bottom:24px;}
+  .pills span{font-size:12.5px; padding:5px 11px; border-radius:50px; background:#fff; border:1px solid var(--hair); color:var(--ink);}
+  .pills span.b{color:var(--blueD); background:var(--blueBg); border-color:transparent;}
+  .pills span.g{color:var(--greenD); background:var(--greenBg); border-color:transparent;}
+  .pills span.t{color:var(--tealD); background:var(--tealBg); border-color:transparent;}
+  .actions{display:flex; flex-wrap:wrap; gap:10px;}
+  .btn{display:inline-flex; align-items:center; gap:7px; font-size:14px; font-weight:500; padding:11px 18px; border-radius:12px; background:var(--dark); color:#fff; border:1px solid var(--dark);}
+  .btn.ghost{background:#fff; color:var(--ink); border-color:var(--hair2);}
+  .hero-phone{display:flex; justify-content:center;}
+  .phone{width:250px; border-radius:34px; padding:8px; background:#1c1c1b; box-shadow:0 24px 60px rgba(0,0,0,.18), 0 2px 6px rgba(0,0,0,.08);}
+  .phone img{display:block; width:100%; border-radius:27px;}
+  .hero-note{font-size:12px; color:var(--ink3); margin-top:14px; text-align:center;}
+
+  /* sections */
+  section{padding:34px 0;}
+  .sec-head{margin-bottom:22px;}
+  .sec-head h2{font-size:26px; margin:0 0 6px; letter-spacing:-.3px;}
+  .sec-head p{margin:0; color:var(--ink2); font-size:14.5px;}
+  .grid3{display:grid; grid-template-columns:repeat(3,1fr); gap:14px;}
+  .grid2{display:grid; grid-template-columns:repeat(2,1fr); gap:14px;}
+  .card{background:#fff; border:1px solid var(--hair); border-radius:16px; padding:20px;}
+  .card h3{margin:0 0 8px; font-size:16px;}
+  .card p{margin:0; font-size:13.5px; color:var(--ink2);}
+  .card .ico{width:34px; height:34px; border-radius:10px; display:flex; align-items:center; justify-content:center; font-size:16px; margin-bottom:12px;}
+  .ico.g{background:var(--greenBg); color:var(--greenD);}
+  .ico.b{background:var(--blueBg); color:var(--blueD);}
+  .ico.r{background:var(--redBg); color:var(--redD);}
+  .ico.t{background:var(--tealBg); color:var(--tealD);}
+  .ico.a{background:var(--amberBg); color:var(--amberText);}
+  .ico.k{background:var(--card2); color:var(--ink);}
+
+  /* feature rows */
+  .feature{display:grid; grid-template-columns:1fr 1fr; gap:36px; align-items:center; padding:26px 0; border-top:1px solid var(--hair);}
+  .feature:first-of-type{border-top:none;}
+  .feature.rev .txt{order:2;} .feature.rev .shot{order:1;}
+  .feature h3{font-size:21px; margin:0 0 10px; letter-spacing:-.2px;}
+  .feature p{font-size:14px; color:var(--ink2); margin:0 0 12px;}
+  .feature ul{margin:0; padding-left:18px; font-size:13.5px; color:var(--ink2);}
+  .feature li{margin:4px 0;}
+  .shot{display:flex; justify-content:center; gap:16px;}
+  .shot .phone{width:220px;}
+  .tagline{display:inline-block; font-size:11.5px; font-weight:500; padding:3px 9px; border-radius:50px; margin-bottom:10px;}
+  .tagline.b{background:var(--blueBg); color:var(--blueD);}
+  .tagline.t{background:var(--tealBg); color:var(--tealD);}
+  .tagline.g{background:var(--greenBg); color:var(--greenD);}
+  .tagline.r{background:var(--redBg); color:var(--redD);}
+
+  /* gallery */
+  .gallery{display:grid; grid-template-columns:repeat(4,1fr); gap:18px;}
+  figure{margin:0; background:#fff; border:1px solid var(--hair); border-radius:18px; padding:12px 12px 16px; display:flex; flex-direction:column;}
+  figure .frame{border-radius:14px; overflow:hidden; border:1px solid var(--hair); background:var(--card);}
+  figure img{display:block; width:100%; height:auto;}
+  figure figcaption{padding:12px 4px 0;}
+  figure b{display:block; font-size:14px; margin-bottom:3px;}
+  figure span{display:block; font-size:12px; color:var(--ink2); line-height:1.55;}
+
+  /* table */
+  .tbl{width:100%; border-collapse:separate; border-spacing:0; background:#fff; border:1px solid var(--hair); border-radius:16px; overflow:hidden; font-size:13.5px;}
+  .tbl th, .tbl td{padding:12px 14px; text-align:left; vertical-align:top; border-bottom:1px solid var(--hair);}
+  .tbl tr:last-child td{border-bottom:none;}
+  .tbl th{background:var(--card); font-size:12.5px; color:var(--ink2); font-weight:500;}
+  .tbl td:first-child{font-weight:500; white-space:nowrap;}
+
+  .note{background:#fff; border:1px solid var(--hair); border-left:3px solid var(--blue); border-radius:12px; padding:14px 16px; font-size:13.5px; color:var(--ink2);}
+  .credits{background:#fff; border:1px solid var(--hair); border-radius:18px; padding:24px;}
+  .credits h3{margin:0 0 8px; font-size:18px;}
+  .credits p{font-size:14px; color:var(--ink2); margin:0 0 10px;}
+  .credits code{font-family:Consolas,monospace; font-size:12.5px; background:var(--card); padding:1px 5px; border-radius:4px;}
+  footer{border-top:1px solid var(--hair); padding:28px 0 40px; font-size:12.5px; color:var(--ink3);}
+  footer .wrap{display:flex; flex-wrap:wrap; gap:10px 24px; justify-content:space-between;}
+
+  @media (max-width: 900px){
+    .hero .wrap{grid-template-columns:1fr; gap:28px;}
+    h1{font-size:34px;}
+    .grid3{grid-template-columns:1fr 1fr;}
+    .gallery{grid-template-columns:repeat(2,1fr);}
+    .feature{grid-template-columns:1fr; gap:20px;}
+    .feature.rev .txt{order:1;} .feature.rev .shot{order:2;}
+    nav .links{display:none;}
+  }
+  @media (max-width: 560px){
+    .grid3,.grid2{grid-template-columns:1fr;}
+    .gallery{grid-template-columns:1fr;}
+  }
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="wrap">
+    <div class="brand"><span class="logo">♥</span> 小栩 HIIT</div>
+    <div class="links">
+      <a href="#features">特点</a>
+      <a href="#screens">界面</a>
+      <a href="#ai">AI 跟练</a>
+      <a href="#ecg">心电图</a>
+      <a href="#privacy">隐私与技术</a>
+      <a href="#credits">来源</a>
+    </div>
+    <a class="gh" href="https://github.com/hualala666123/xiaoxu-hiit" target="_blank" rel="noopener">GitHub ↗</a>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap">
+    <div>
+      <span class="eyebrow">开源 · Android · Polar H10</span>
+      <h1>小栩 HIIT<small>Xiaoxu HIIT · 把心率训练做深的轻量 App</small></h1>
+      <p class="lead">不做臃肿的通用健身 App：围绕 Polar H10 胸带，把心率区间训练、HIIT 间歇、AI 跟练、AI 教练和单导联心电图做深做透。所有数据默认只存在手机里。</p>
+      <div class="pills">
+        <span class="b">Polar H10 直连</span>
+        <span class="g">AI 跟练</span>
+        <span>AI 教练</span>
+        <span class="t">心电图 ECG</span>
+        <span>本地优先</span>
+        <span>无广告 · 无账号</span>
+        <span>MIT</span>
+      </div>
+      <div class="actions">
+        <a class="btn" href="https://github.com/hualala666123/xiaoxu-hiit" target="_blank" rel="noopener">查看 GitHub 源码 ↗</a>
+        <a class="btn ghost" href="https://github.com/hualala666123/xiaoxu-hiit/releases/download/v1.13.4/Xiaoxu-HIIT-1.13.4.apk">下载 1.13.4 APK ↓</a>
+      </div>
+    </div>
+    <div class="hero-phone">
+      <div>
+        <div class="phone"><img src="screenshots/01-home.png" alt="小栩 HIIT 首页"></div>
+        <div class="hero-note">首页：心率带状态 · 当前模板 · 训练模式 · AI 教练</div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<section id="features">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>为什么是「小栩 HIIT」</h2>
+      <p>少而深：只围绕心率做文章，每个功能都服务于「练得准、看得懂、能调整」。</p>
+    </div>
+    <div class="grid3">
+      <div class="card"><div class="ico r">♥</div><h3>心率训练做深</h3><p>Polar H10 直连，阶段化心率区间、重复块模板、实时区间反馈与越界提醒、区间停留与达标统计，历史记录保留当时的心率区间快照。</p></div>
+      <div class="card"><div class="ico b">✦</div><h3>AI 跟练：现场主判</h3><p>AI 看前几轮和剩余计划，判断这是偶发一轮没练顺，还是后面几轮都该改；可调整未开始的轮次、目标时长和恢复上限。加时与提前结束由 AI 提建议、你点头才生效。</p></div>
+      <div class="card"><div class="ico g">◎</div><h3>轻量，不堆功能</h3><p>没有饮食记账、没有排行榜、没有社交；不做通用力量动作库。只把 HIIT、稳态有氧和心率复盘做到专业。</p></div>
+      <div class="card"><div class="ico k">▤</div><h3>AI 教练对话</h3><p>接自己的 DeepSeek API Key：分析单次或最近 5 次训练、总结趋势、定制可一键导入的训练模板；按需联网搜索或查询本地记录，发送前可确认。</p></div>
+      <div class="card"><div class="ico t">〰</div><h3>单导联心电图</h3><p>用 Polar H10 的 PMD 心电服务采集 130 Hz 原始波形，本地算心率、RMSSD/SDNN、噪声与节律不齐；支持波形回看、CSV 导出、一次性 AI 总结和可追问的 AI 教练解读。</p></div>
+      <div class="card"><div class="ico a">🔒</div><h3>本地优先</h3><p>训练记录、模板、心电波形都存在手机本地（Room + 私有文件），没有账号和云同步；只有你点「AI 分析 / AI 总结 / 问 AI 教练」并确认后才发给 DeepSeek。</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="screens">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>界面一览</h2>
+      <p>以下界面按当前 1.13.4 版本的实际界面与文案还原。</p>
+    </div>
+    <div class="gallery">
+      <figure>
+        <div class="frame"><img src="screenshots/01-home.png" alt="首页"></div>
+        <figcaption><b>首页 · 一屏开始</b><span>心率带连接与当前心率、当前模板阶段、标准 / 智能 / AI 跟练三档模式切换，以及 AI 教练入口。</span></figcaption>
+      </figure>
+      <figure>
+        <div class="frame"><img src="screenshots/02-workout.png" alt="AI 跟练训练中"></div>
+        <figcaption><b>训练中 · AI 跟练</b><span>阶段倒计时与有效累计、实时心率与区间、AI 在线状态、现场调整说明；右下角随时「问 AI」，支持语音播报。</span></figcaption>
+      </figure>
+      <figure>
+        <div class="frame"><img src="screenshots/03-finish.png" alt="训练完成"></div>
+        <figcaption><b>训练完成 · 复盘</b><span>总时长、完成轮数、平均/最高心率、高强度有效达标率、每轮用时，以及 AI 对每一轮的现场调整轨迹。</span></figcaption>
+      </figure>
+      <figure>
+        <div class="frame"><img src="screenshots/04-ai-coach.png" alt="AI 教练"></div>
+        <figcaption><b>AI 教练 · 可对话可导入</b><span>确认后发送训练数据，分析趋势、给建议；生成的训练模板以 JSON 卡片展示，可一键导入到模板库继续练。</span></figcaption>
+      </figure>
+      <figure>
+        <div class="frame"><img src="screenshots/05-more-features.png" alt="更多功能"></div>
+        <figcaption><b>更多功能 · 实验区</b><span>实验性功能统一收纳：心电图 ECG（仅支持博能 Polar H10）、呼吸训练 / HRR / 静息心率（规划中）、传感器调试日志。</span></figcaption>
+      </figure>
+      <figure>
+        <div class="frame"><img src="screenshots/06-ecg-record.png" alt="心电图记录"></div>
+        <figcaption><b>心电图 · 实时记录</b><span>实时 130 Hz 波形、当前心率与 RR 间期、信号质量与电极接触提示；切后台或锁屏仍会继续记录（前台服务）。</span></figcaption>
+      </figure>
+      <figure>
+        <div class="frame"><img src="screenshots/07-ecg-detail.png" alt="心电图详情"></div>
+        <figcaption><b>心电图 · 详情与 AI</b><span>波形回看、平均/最低/最高心率、RMSSD、噪声占比；一次性「AI 总结」看结论，或点「问 AI 教练」带着原始数据继续追问。</span></figcaption>
+      </figure>
+      <figure>
+        <div class="frame"><img src="screenshots/08-history.png" alt="历史记录"></div>
+        <figcaption><b>历史记录 · 趋势</b><span>近 7 天汇总、按时间/模式筛选、单次训练详情与心率复盘；可把最近 5 次一键发给 AI 看趋势。</span></figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section id="modes">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>三档训练模式，按需选择</h2>
+      <p>同一个模板，可以用三种方式执行——从纯计时到 AI 现场接管。</p>
+    </div>
+    <table class="tbl">
+      <tr><th>模式</th><th>高强度怎么算</th><th>恢复怎么切</th><th>适合</th></tr>
+      <tr><td>标准计时</td><td>按模板固定时长，到点切换；心率只做显示和越界提醒</td><td>固定时长</td><td>熟悉流程、不想被干预</td></tr>
+      <tr><td>智能心率</td><td>心率进入有效区间才开始累计有效秒数，达到目标才进恢复；最长到上限</td><td>最短时长后心率回落达标可提前，否则到模板时长</td><td>想要「按心率算完成度」的标准 HIIT</td></tr>
+      <tr><td>AI 跟练</td><td>AI 根据前几轮和剩余计划现场判断：收下 / 追加 / 提前收；可调整未开始轮次的目标与恢复上限</td><td>AI 按恢复回落情况延长或缩短上限</td><td>想有人盯场、动态调整强度</td></tr>
+    </table>
+  </div>
+</section>
+
+<section id="ai">
+  <div class="wrap">
+    <div class="feature">
+      <div class="txt">
+        <span class="tagline b">AI 跟练</span>
+        <h3>不是固定阈值，而是让模型看完整局面</h3>
+        <p>短间歇按时间切段；长间歇和稳态有氧时，AI 会拿到已完成的轮次、当前心率与恢复情况、剩余计划，一起判断接下来该怎么练。</p>
+        <ul>
+          <li>可调整本重复块中<strong>尚未开始</strong>的轮次：轮数、单轮目标时长、强度区间、恢复上限</li>
+          <li>高强度到达目标后：建议收下或再追加；心率偏高/掉速时建议提前收</li>
+          <li>恢复阶段：按回落速度延长或缩短上限，减少无效等待</li>
+          <li>稳态有氧：累计有效在区时间，到目标后由 AI 建议是否加时；<strong>加时和提前结束都需要你确认</strong></li>
+          <li>训练中可随时打开「问 AI」对话，也可以看 AI 现场判断轨迹；支持语音播报</li>
+          <li>本地只负责安全边界、预算、状态校验与故障兜底；AI 不可用时自动退回本地规则</li>
+        </ul>
+      </div>
+      <div class="shot"><div class="phone"><img src="screenshots/02-workout.png" alt="AI 跟练"></div></div>
+    </div>
+
+    <div class="feature rev">
+      <div class="txt">
+        <span class="tagline g">AI 教练</span>
+        <h3>自己的 Key，自己的数据，确认后才发送</h3>
+        <p>内置 DeepSeek API 客户端（自己填 Key，费用走自己的账号）。可以分析单次训练、总结最近 5 次趋势，或按你的年龄、最大心率、现有模板定制训练方案。</p>
+        <ul>
+          <li>每次发送前显示确认框，列出将发送的内容与完整提示词</li>
+          <li>回复里的模板以 JSON 代码块给出，App 校验后渲染成卡片，一键导入模板库</li>
+          <li>可选联网搜索（DeepSeek 内置工具）和本地训练记录查询（本机工具调用）</li>
+          <li>对话保存在本机（最多 20 个会话），支持思考过程展示与 token 用量统计</li>
+        </ul>
+      </div>
+      <div class="shot"><div class="phone"><img src="screenshots/04-ai-coach.png" alt="AI 教练"></div></div>
+    </div>
+  </div>
+</section>
+
+<section id="ecg">
+  <div class="wrap">
+    <div class="feature">
+      <div class="txt">
+        <span class="tagline t">心电图 ECG · 实验性</span>
+        <h3>Polar H10 的 130 Hz 原始心电，留在本机</h3>
+        <p>通过 Polar PMD 私有 GATT 服务直接读取 H10 的单导联原始波形（µV），本地完成 R 波检测、心率、RMSSD/SDNN、噪声/伪差与节律不齐比例、信号质量分级。</p>
+        <ul>
+          <li>实时波形预览与平滑滚动；记录支持暂停/继续，单次最长 10 分钟，后台/锁屏继续记录</li>
+          <li>原始波形存为应用私有二进制文件（130 Hz × 2 字节 ≈ 260 B/s），Room 只存元数据</li>
+          <li>详情页波形回看（10 秒窗口 / 整段总览）、CSV 导出、历史记录可删除</li>
+          <li><strong>一次性 AI 总结</strong>：标题 + 结论 + 要点，存在记录里，可重新总结</li>
+          <li><strong>问 AI 教练</strong>：可追问的对话式解读；首条消息附带本地指标、前 20 秒逐点波形（约 65 Hz 抽取）与逐拍 RR 间期；完整 130 Hz 文件不上传</li>
+          <li>仅支持博能 Polar H10 胸带；不构成医疗诊断</li>
+        </ul>
+      </div>
+      <div class="shot">
+        <div class="phone"><img src="screenshots/06-ecg-record.png" alt="心电图记录"></div>
+        <div class="phone"><img src="screenshots/07-ecg-detail.png" alt="心电图详情"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="privacy">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>隐私与技术</h2>
+      <p>一个单模块 Android 项目，没有后端、没有账号体系。</p>
+    </div>
+    <div class="grid2">
+      <div class="card">
+        <h3>数据都在本机</h3>
+        <p style="margin-bottom:8px;">训练记录、模板、心率区间、心电原始文件与 AI 对话全部保存在设备本地（Room SQLite + 应用私有目录）。</p>
+        <p>唯一的外部请求是你主动触发的 DeepSeek API 调用；API Key 也只存在本机 SharedPreferences。</p>
+      </div>
+      <div class="card">
+        <h3>技术栈</h3>
+        <p>Kotlin 2.0 · Jetpack Compose (Material 3) · Room · Navigation Compose · Accompanist Permissions · Coroutines / Flow。BLE 与 Polar PMD 协议、DeepSeek 客户端（HttpURLConnection + SSE）、波形绘制均为自实现，无重型第三方库。</p>
+      </div>
+      <div class="card">
+        <h3>测试</h3>
+        <p>63 项 JVM 单元测试覆盖 Polar PMD 协议、心率区间与训练统计、AI 跨轮适配、模板校验与导入、心电分析与提示词构建等核心逻辑。</p>
+      </div>
+      <div class="card">
+        <h3>运行要求</h3>
+        <p>Android 8.0+（minSdk 26），需要蓝牙 BLE；完整功能需要 Polar H10 胸带；AI 功能需要自备 DeepSeek API Key 和网络。</p>
+      </div>
+    </div>
+    <div class="note" style="margin-top:16px;">
+      <strong>免责声明：</strong>本应用仅用于个人训练与恢复参考，不构成医疗诊断或治疗建议。单导联心电图与 AI 解读不能替代医生或医院检查；如有胸痛、心悸、晕厥等不适，请及时就医。
+    </div>
+  </div>
+</section>
+
+<section id="credits">
+  <div class="wrap">
+    <div class="credits">
+      <h3>来源与致谢</h3>
+      <p>本项目是基于开源项目 <a href="https://github.com/bri-b-dev/polar-bear" target="_blank" rel="noopener" style="color:var(--blueD); font-weight:500;">bri-b-dev/polar-bear</a> 二次开发的衍生作品，感谢原作者 <strong>bri-b-dev</strong> 开源了这份扎实的 Polar H10 训练 App 骨架。</p>
+      <p>我们沿用了原项目的 BLE 连接与心率采集、心率区间与训练模板、训练执行引擎、Room 数据层与历史记录、需求与规划文档，以及包名 <code>dev.bri.polarbear</code> 与整体工程结构；在此基础上重做了界面与交互，新增 AI 跟练、AI 教练、多语言、心率复盘、心电图（Polar PMD）与 AI 解读等功能。</p>
+      <p>原项目 README 标注 MIT 许可（原仓库当时未附 LICENSE 文件），本项目同样以 MIT 许可发布，原版权与修改说明见仓库的 <code>LICENSE</code> 与 <code>NOTICE</code>。</p>
+      <div class="actions" style="margin-top:14px;">
+        <a class="btn" href="https://github.com/hualala666123/xiaoxu-hiit" target="_blank" rel="noopener">GitHub 仓库 ↗</a>
+        <a class="btn ghost" href="https://github.com/hualala666123/xiaoxu-hiit/releases/tag/v1.13.4" target="_blank" rel="noopener">Release v1.13.4 ↗</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span>小栩 HIIT · 基于 bri-b-dev/polar-bear 二次开发 · MIT License</span>
+    <span>Polar H10 为 Polar Electro Oy 的商标，本项目与 Polar 无关联。</span>
+  </div>
+</footer>
+
+</body>
+</html>
