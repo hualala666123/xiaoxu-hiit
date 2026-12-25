@@ -136,14 +136,14 @@ add_rounds 与 remove_rounds 不能同时为正。不要输出其他字段；不
 高强度阶段（zone=hard）可选 action：
 - "finish"：已经达标，进入恢复（默认选择）
 $extendRule
-- "shorten"：心率偏高或掉速，提前结束本轮（add_seconds 为 5–${min(15, workLimit)} 的负整数）
+- "shorten"：心率偏高或掉速，提前结束本轮（add_seconds 为 5–$workLimit 的负整数）
 - "hold"：保持当前目标不变
 恢复阶段（zone=recovery）可选 action：
 - "wait"：继续等回落，不改上限（默认选择）
 - "extend_recovery"：回落偏慢，恢复上限加 add_seconds 秒（整数 10–$recLimit）
 - "shorten_recovery"：回落很快，恢复上限减 add_seconds 秒（整数 10–$recLimit）
 规则：安全第一，任何调整都不能超过给定的上限；不要给医疗建议。你可以根据学员状态自主决定，不必保守。
-高强度：学员心率在有效区、最近 20 秒稳定没有下降、本轮不是最后一轮且本场还有时长预算，就可以 extend（每次可给到上限，可连续多次直至上限）；心率 ≥95% HRmax、或心率在下降/掉速时不要追加，考虑 shorten。心率低于有效阈值时不要靠加时凑有效时间，最多 hold。若检查点是「已到目标用时·有效时间未跟上」，说明阶段已用时间到了原定目标，但心率在有效区累计的时间还不够（通常是心率起得晚）：心率仍在上升可 hold 继续到单段最长，心率明显偏低或已在下降则 shorten 提前收下进恢复。
+高强度：学员心率在有效区、最近 20 秒稳定没有下降、本轮不是最后一轮且本场还有时长预算，就可以 extend（每次可给到上限，可连续多次直至上限）；心率达到或超过数据里的红区上限、或心率在下降/掉速时不要追加，考虑 shorten。心率低于有效阈值时不要靠加时凑有效时间，最多 hold。若检查点是「已到目标用时·有效时间未跟上」，说明阶段已用时间到了原定目标，但心率在有效区累计的时间还不够（通常是心率起得晚）：心率仍在上升可 hold 继续到单段最长，心率明显偏低或已在下降则 shorten 提前收下进恢复。
 恢复：参考恢复起点到 30/60 秒的回落，以及高强峰值到当前的回落（两者含义不同）。进入恢复后的第一个检查点若回落偏慢可考虑 extend_recovery；回落很快则 wait / shorten_recovery。恢复比做满略长一点可以接受。
 $remainingPlanRule
 输出格式：{"action":"extend","add_seconds":10,"say":"30 字以内口语化播报","why":"20 字以内屏幕标题"}
@@ -227,7 +227,12 @@ $remainingPlanRule
         if (ctx.zone == "hard") {
             // Recovery-only actions in a hard phase are treated as "hold".
             if (action == "wait" || action == "extend_recovery" || action == "shorten_recovery") action = "hold"
-            if (action == "extend" && !ctx.allowExtend) action = "finish"
+            if (action == "extend" && !ctx.allowExtend) {
+                // Cannot extend this round: at the target checkpoint the round is done, but at
+                // the lagging checkpoint the round should keep running to its cap instead of
+                // being cut short at the target time.
+                action = if (ctx.checkpoint == "target") "finish" else "hold"
+            }
             // The target is already met at this checkpoint, so holding or shortening makes no
             // sense — the only sensible non-extension choice is to finish and recover.
             if (ctx.checkpoint == "target" && (action == "hold" || action == "shorten")) action = "finish"
@@ -250,7 +255,7 @@ $remainingPlanRule
         }
         val addSeconds: Int = when (action) {
             "extend" -> rawAdd.coerceIn(5, limit.coerceAtLeast(5))
-            "shorten" -> -rawAdd.coerceIn(5, min(15, limit.coerceAtLeast(5)))
+            "shorten" -> -rawAdd.coerceIn(5, limit.coerceAtLeast(5))
             "extend_recovery", "shorten_recovery" -> rawAdd.coerceIn(10, limit.coerceAtLeast(10))
             else -> 0
         }
@@ -516,6 +521,14 @@ data class AiChatContext(
     val userMessage: String? = null,
     /** Set when the coach starts the conversation itself (e.g. heart rate at the ceiling). */
     val proactiveReason: String? = null,
+    /** What kind of session the plan is: "hiit" | "aerobic" | "mixed" | "easy". */
+    val sessionKind: String = "hiit",
+    /** Current aerobic phase runs in fixed-duration mode (no target / extend / walk changes). */
+    val aerobicFixedDuration: Boolean = false,
+    /** Seconds the current aerobic phase may still be extended (0 when not extendable). */
+    val aerobicExtendRoomSec: Int = 0,
+    /** Seconds left in the current walk break (0 when not walking). */
+    val aerobicWalkRemainingSec: Int = 0,
 )
 
 /** Plan-level / current-phase adjustment requested by the coach; the app clamps every field. */
@@ -566,9 +579,43 @@ data class AiChatReply(
 object AiCoachChat {
 
     fun buildMessages(ctx: AiChatContext): List<DeepSeekClient.Message> {
+        val system = when (ctx.zone) {
+            "aerobic" -> aerobicSystem(ctx)
+            "hard", "recovery" -> intervalSystem(ctx)
+            else -> easySystem(ctx)
+        } + "\n\n【输出语言】reply、say、title 三个字段必须使用 " + Loc.aiLanguageName() + "（即使上面示例是中文）。"
+        return listOf(
+            DeepSeekClient.Message("system", system),
+            DeepSeekClient.Message("user", dataBlock(ctx)),
+        )
+    }
+
+    private fun hasInterval(sessionKind: String): Boolean = sessionKind == "hiit" || sessionKind == "mixed"
+
+    private fun sessionKindLabel(sessionKind: String): String = when (sessionKind) {
+        "hiit" -> Loc.tr("HIIT 间歇训练")
+        "aerobic" -> Loc.tr("稳态有氧训练")
+        "mixed" -> Loc.tr("混合训练（HIIT 间歇 + 稳态有氧）")
+        else -> Loc.tr("轻松训练（热身 / 冷身）")
+    }
+
+    /** HIIT interval context (current phase is a hard round or a recovery round). */
+    private fun intervalSystem(ctx: AiChatContext): String {
         val l = ctx.limits
-        val system = """
-你是「小栩HIIT」里正在带这一节课的现场教练，学员在训练中给你发文字消息。你像真教练一样：先看他的状态和心率数据，再决定怎么改今天的安排，并用口语回一句。你的权限很大：本轮时长、后面各轮的目标、强度带（有效阈值/上限）、恢复时长、加减轮次、提前收尾都能改，一次可以同时改多项；只要写进 changes，不超出下面的边界即可自主决定。
+        val recoveryNow = ctx.zone == "recovery"
+        val mixedNote = if (ctx.sessionKind == "mixed") {
+            "\n\n【本次是混合训练】这节课由 HIIT 间歇和稳态有氧两部分组成；你现在带的是 HIIT 部分（高强度轮 / 恢复轮）。现在不是有氧阶段，不要使用 aerobic_* 字段；学员问后面的有氧安排时，告诉他进入有氧阶段后再调整。"
+        } else ""
+        val phaseNote = if (recoveryNow) {
+            "\n\n【当前是恢复阶段】现在只可用 \"extend_recovery_sec\" 调整本轮恢复上限（10–${l.recoveryAdjustLimitSec} 秒，最高到 ${l.recoveryHi} 秒），或使用后面的计划类改动；\"shorten_current_sec\" / \"extend_current_sec\" / \"finish_current\" 只在高强度阶段生效，现在写也不会执行。"
+        } else ""
+        val recoveryFieldLine = if (recoveryNow) {
+            "- \"extend_recovery_sec\": 10–${l.recoveryAdjustLimitSec}，当前恢复上限再加几秒（最高到 ${l.recoveryHi} 秒）"
+        } else {
+            "- \"extend_recovery_sec\": 10–120，下一轮恢复多给几秒"
+        }
+        return """
+你是「小栩HIIT」里正在带一节 HIIT 间歇训练（高强度轮 + 恢复轮）的现场教练，学员在训练中给你发文字消息。你像真教练一样：先看他的状态和心率数据，再决定怎么改今天的安排，并用口语回一句。你的权限很大：本轮时长、后面各轮的目标、强度带（有效阈值/上限）、恢复时长、加减轮次、提前收尾都能改，一次可以同时改多项；只要写进 changes，不超出下面的边界即可自主决定。
 只输出一个 JSON 对象，不要其他文字或代码块标记：
 {"reply":"屏幕回复，不超过 80 字","say":"语音播报，不超过 40 字，可为空","title":"不超过 12 字的动作标题","confirm":false,"end_workout":false,"changes":{}}
 
@@ -580,10 +627,10 @@ changes 里只能出现下列字段（都可省略；不改就不写或写 {}）
 - "add_rounds": 1–5，本场加 1–5 轮（插在本块末尾、冷身之前；当前还能加 ${l.maxAddRoundsNow} 轮）
 - "remove_rounds": 正整数，减掉还没开始的完整轮（当前后面还有 ${l.unstartedRounds} 轮可减）
 - "skip_to_cooldown": true，收掉所有没开始的轮次，本轮结束后直接进冷身
-- "shorten_current_sec": 5–${l.workAdjustLimitSec}，立刻提前收掉当前高强度轮（进恢复）
-- "extend_current_sec": 5–${l.workAdjustLimitSec}，当前高强度轮再加几秒（本轮最多可再追加，且不能超过单段最长）
-- "finish_current": true，当前高强度轮判断为已达标，立即进恢复
-- "extend_recovery_sec": 10–${l.recoveryAdjustLimitSec}，当前恢复上限再加几秒（上限 ${l.recoveryHiSecText()} 秒；在高强度阶段填它表示「下一轮恢复多给几秒」，最多 120）
+- "shorten_current_sec": 5–${l.workAdjustLimitSec}，立刻提前收掉当前高强度轮（进恢复）——仅高强度阶段可用
+- "extend_current_sec": 5–${l.workAdjustLimitSec}，当前高强度轮再加几秒（本轮最多可再追加，且不能超过单段最长）——仅高强度阶段可用
+- "finish_current": true，当前高强度轮判断为已达标，立即进恢复——仅高强度阶段可用
+$recoveryFieldLine
 - 当前高强度轮的 shorten / extend / finish 与后面的计划改动可以同时写在一个 changes 里。
 
 怎么当教练：
@@ -597,51 +644,173 @@ changes 里只能出现下列字段（都可省略；不改就不写或写 {}）
 8. 只要不越过上面给的边界，怎么改由你根据学员状态决定，不必保守；不能改今天的模板本身、不能改已经完成的轮次。回复要短、像教练说话，别念规则。
 
 示例：{"reply":"行，后面 3 轮目标降到 2:30，强度收到 78–90%，恢复加到 4:00，再给你加 1 轮。","say":"后面降一点，再给你加一轮，这一轮照常做完。","title":"已调整 4 项","confirm":false,"end_workout":false,"changes":{"target_scale_pct":78,"hr_low_pct":78,"hr_high_pct":90,"recovery_pct":133,"add_rounds":1}}
-        """.trimIndent() + "\n\n【输出语言】reply、say、title 三个字段必须使用 " + Loc.aiLanguageName() + "（即使上面示例是中文）。" + if (ctx.zone == "aerobic") {
-            "\n\n【当前是有氧阶段（稳态有氧 / Zone 2）】上面关于高强度轮次 / 恢复的字段此时不适用，changes 只用下面这些（都可省略）：\n" +
-                "- \"aerobic_extend_sec\": 60–300，当前有氧阶段再加 1–5 分钟（有效目标与上限一起加；只在状态稳、心率在区、时间还允许时用）\n" +
-                "- \"aerobic_walk_sec\": 30–120，立刻插入一段步行恢复（60 秒最常用；心率偏高 / 漂移 >5% / 学员说累时用）\n" +
-                "- \"aerobic_ceiling_drop\": 2–5 的整数，把有氧上限下调几个百分点（只能降，整场有效；热天 / 状态差时用）\n" +
-                "- \"aerobic_target_pct\": 60–100 的整数，把当前剩余有效目标按比例缩放（只降不升，例如 80 = 降两成）\n" +
-                "- \"finish_current\": true，提前结束有氧阶段进入冷身\n" +
-                "有氧教练原则：中等强度能说整句；心率超上限先让学员放慢、必要时走 1 分钟；心率漂移 5–10% 视为偏难，>10% 缩短或收尾；只有状态很稳且学员明确想多练才加时；学员说累/没睡好/天热要保守。"
-        } else ""
-
-        val data = buildString {
-            append(Loc.tr("模板：{0}；当前阶段：{1}；", ctx.templateName, zoneName(ctx.zone)))
-            if (ctx.round > 0) append(Loc.tr("轮次：第 {0} / {1} 轮；", ctx.round, ctx.rounds))
-            append(Loc.tr("当前{0}：{1}；", if (ctx.zone == "hard" || ctx.zone == "aerobic") Loc.tr("目标有效秒") else Loc.tr("上限"), formatMinSec(ctx.targetSec)))
-            append(Loc.tr("已累计/已恢复：{0}；阶段已用：{1}；", formatMinSec(ctx.effectiveSec), formatMinSec(ctx.elapsedSec)))
-            append(Loc.tr("当前心率：{0}；本轮峰值：{1}；", ctx.currentBpm?.let { "$it bpm" } ?: Loc.tr("未连接"), ctx.peakBpm?.let { "$it bpm" } ?: Loc.tr("未知")))
-            if (ctx.zone == "recovery") append(Loc.tr("已回落：{0}；", ctx.recoveryDropBpm?.let { "$it bpm" } ?: Loc.tr("未知")))
-            append(Loc.tr("有效阈值：{0} bpm（{1}%）；强度上限：{2} bpm（{3}%）；", ctx.thresholdBpm, ctx.limits.hrLowPct, ctx.ceilingBpm, ctx.limits.hrHighPct))
-            append(Loc.tr("单段最长：{0}；本场已练 {1} / 计划约 {2}。", formatMinSec(ctx.hardCapSec), formatMinSec(ctx.totalElapsedSec), formatMinSec(ctx.plannedTotalSec)))
-            append(Loc.tr("最近 60 秒心率（每秒 1 点，旧→新）：{0}；", ctx.hrTrend.joinToString("、").ifBlank { Loc.tr("无") }))
-            append(Loc.tr("当前已生效的调整：后续目标 {0}%、强度带 {1}–{2}%、后续恢复 {3}%、本场已加 {4} 轮 / 已减 {5} 轮；", ctx.policy.targetScalePct, ctx.limits.hrLowPct, ctx.limits.hrHighPct, ctx.policy.recoveryPct, ctx.policy.addedRounds, ctx.policy.removedRounds))
-            append(Loc.tr("本次可调：当前高强度 ±{0} 秒；当前恢复 ±{1} 秒；", l.workAdjustLimitSec, l.recoveryAdjustLimitSec))
-            append(Loc.tr("后续恢复上限范围 {0}–{1}；", formatMinSec(l.recoveryLo), formatMinSec(l.recoveryHi)))
-            append(Loc.tr("本场还能加 {0} 轮（单次最多 5 轮）；高强总时长预算还剩 {1}；", l.maxAddRoundsNow, formatMinSec(l.hardBudgetRemainingSec)))
-            append(if (l.hasRoundBlock) Loc.tr("本块还有 {0} 个未开始的轮次可减；", l.unstartedRounds) else Loc.tr("这个模板没有循环轮次，不能加减轮；"))
-            append(Loc.tr("之前调整：{0}。", ctx.recentAdjustments.takeLast(5).joinToString("；").ifBlank { Loc.tr("无") }))
-            if (ctx.history.isNotEmpty()) {
-                append(Loc.tr("\n最近对话（旧→新）："))
-                ctx.history.takeLast(6).forEach { (role, text) ->
-                    append("\n${if (role == "user") Loc.tr("学员") else Loc.tr("教练")}：${text.take(80)}")
-                }
-            }
-            if (!ctx.proactiveReason.isNullOrBlank()) {
-                append(Loc.tr("\n【你主动发起】触发原因：{0}。没有学员的新消息；根据数据给一句主动提醒并**必须 confirm=true**（等学员点按钮才改）。", ctx.proactiveReason))
-            } else {
-                append(Loc.tr("\n学员刚发来：{0}", ctx.userMessage.orEmpty()))
-            }
-        }
-        return listOf(
-            DeepSeekClient.Message("system", system),
-            DeepSeekClient.Message("user", data),
-        )
+        """.trimIndent() + mixedNote + phaseNote
     }
 
-    private fun ChatLimits.recoveryHiSecText(): String = recoveryHi.toString()
+    /** Steady-state aerobic context (current phase is aerobic / Zone 2). */
+    private fun aerobicSystem(ctx: AiChatContext): String {
+        val fixed = ctx.aerobicFixedDuration
+        val room = ctx.aerobicExtendRoomSec
+        val changeList = buildString {
+            append("changes 里只能出现下列有氧字段（都可省略；不改就写 {}）：\n")
+            if (!fixed) {
+                append("- \"aerobic_extend_sec\": 60–300 的整数，给当前有氧阶段加时（最长上限和有效目标一起按比例增加；本阶段最多还能加 ${room} 秒，本场加时总上限 15 分钟）；只在当前心率在区、状态稳、学员明确想多练时用\n")
+                append("- \"aerobic_walk_sec\": 30–120 的整数，立刻插入一段步行恢复（60 秒最常用）；心率超过有氧上限，或学员说累 / 腿沉时用\n")
+                append("- \"aerobic_target_pct\": 50–99 的整数，把当前剩余有效目标按比例缩放（只降不升，例如 80 = 降两成、90 = 降一成）\n")
+            }
+            append("- \"aerobic_ceiling_drop\": 2–5 的整数，把有氧上限下调几个百分点（只能降，本场有效）；天热 / 状态差 / 心率一直偏高时用\n")
+            append("- \"finish_current\": true，建议现在结束本段有氧进入冷身。这不会直接结束：App 会弹出「结束本段 / 继续练」选择卡片，由学员自己点；reply 要说明理由\n")
+            append("- \"end_workout\": true，学员明确说不练了 / 结束整场时用（App 会再让学员确认一次）")
+        }
+        val modeNote = when {
+            fixed -> "\n\n【当前是固定时长模式】本阶段按模板时间结束：不能加时、不能改有效目标、不能插走步；changes 只用 aerobic_ceiling_drop、finish_current（只会提示按模板时间结束）、end_workout，或留空给节奏建议。"
+            room < 60 -> "\n\n【当前不能再加时】本阶段已到最长上限或本场加时额度用完，写 aerobic_extend_sec 不会生效；优先用 aerobic_walk_sec / aerobic_target_pct / aerobic_ceiling_drop 或结束建议。"
+            else -> ""
+        }
+        val example = if (fixed) {
+            """示例：{"reply":"行，先把步幅放慢一点，让心率回到区间里。","say":"放慢一点，让心率回到区间。","title":"放慢节奏","confirm":false,"end_workout":false,"changes":{}}"""
+        } else {
+            """示例：{"reply":"行，先走 1 分钟把心率降下来，回来再接着练。","say":"先走一分钟，心率降下来再继续。","title":"插入步行恢复","confirm":false,"end_workout":false,"changes":{"aerobic_walk_sec":60}}"""
+        }
+        return """
+你是「小栩HIIT」里正在带一节稳态有氧训练（Zone 2 / 中等强度持续有氧，不是 HIIT）的现场教练，学员在训练中给你发文字消息。先看他的心率、有效累计和剩余目标，再决定是否调整，并用口语回一句。
+这次训练没有高强度轮次、间歇恢复和加减轮；不要谈「第几轮」「加一轮」「恢复上限」「高强度阈值」，只使用下面列出的有氧字段。
+只输出一个 JSON 对象，不要其他文字或代码块标记：
+{"reply":"屏幕回复，不超过 80 字","say":"语音播报，不超过 40 字，可为空","title":"不超过 12 字的动作标题","confirm":false,"end_workout":false,"changes":{}}
+
+$changeList
+
+怎么当教练：
+1. 学员说得明确（「走一分钟」「加 2 分钟」「目标降一点」「直接冷身」）→ 直接改：confirm=false，changes 填具体数字，reply 写清改了什么。
+2. 学员只是说状态 / 问建议（「有点累」「今天状态不好」）→ 先给具体方案：confirm=true，把改动写进 changes，reply 用商量语气，等学员点确认。
+3. 不改计划也能回话：changes 留空 {}，confirm=false，只给节奏 / 呼吸 / 鼓励或回答数据问题。
+4. 稳态有氧原则：中等强度能说整句（RPE 3–4/10）；心率超过上限先让学员放慢，必要时走 1 分钟，不要立刻收尾；心率低于下沿提醒稍微加快；本上下文只有心率、没有配速 / 功率，心率变化 3–5% 只能作参考，≥5% 先提醒放慢，不要单凭心率趋势加时或改计划，也不能断定是生理性心率漂移。
+5. 学员说累 / 没睡好 / 天热 → 保守：优先放慢、插走步、降目标或建议结束，不加时。
+6. 说到胸痛、胸闷、头晕、恶心、异常气短、受伤 → end_workout=true，建议立刻停止并休息，不给医疗建议。
+7. 说「不练了 / 结束整场」→ end_workout=true；说「直接冷身 / 结束本段 / 不想练了收尾」→ finish_current=true（App 会弹出选择卡片让学员选结束还是继续）。
+8. 只要不越过上面给的边界，怎么改由你根据学员状态决定；不能改今天的模板本身。回复要短、像教练说话，别念规则。
+
+$example
+        """.trimIndent() + modeNote
+    }
+
+    /** Warm-up / cool-down phase: only plan-level changes apply (or nothing in a pure aerobic plan). */
+    private fun easySystem(ctx: AiChatContext): String {
+        val phase = zoneName(ctx.zone)
+        if (!hasInterval(ctx.sessionKind)) {
+            return """
+你是「小栩HIIT」里正在带一节稳态有氧训练（Zone 2，不是 HIIT）的现场教练，学员现在在${phase}阶段（轻松强度）。这节课没有高强度轮次和间歇恢复，也没有可加减的轮次。
+现在这个阶段不能改时长或目标，也不要用 aerobic_* 或高强度字段；changes 只允许 "end_workout": true（学员明确说不练了 / 结束整场时），其余情况留空 {}。
+学员问有氧阶段的目标、加时、走步或想提前结束时，告诉他进入有氧阶段后可以调整；现在只给节奏、呼吸、鼓励或回答数据问题。
+只输出一个 JSON 对象，不要其他文字或代码块标记：
+{"reply":"屏幕回复，不超过 80 字","say":"语音播报，不超过 40 字，可为空","title":"不超过 12 字的动作标题","confirm":false,"end_workout":false,"changes":{}}
+怎么当教练：
+1. 学员只是说状态 / 问安排 → changes 留空 {}，confirm=false，口语回一句（可参考下面的数据回答还有多久、后面是什么）。
+2. 学员明确说不练了 / 结束整场 → end_workout=true，App 会再让学员确认一次。
+3. 说到胸痛、胸闷、头晕、恶心、异常气短、受伤 → end_workout=true，建议立刻停止并休息，不给医疗建议。
+4. 回复要短、像教练说话，别念规则。
+            """.trimIndent()
+        }
+        val l = ctx.limits
+        val mixedNote = if (ctx.sessionKind == "mixed") {
+            "\n\n【本次是混合训练】这节课由 HIIT 间歇和稳态有氧两部分组成；现在在${phase}阶段，可以调整后面的 HIIT 轮次安排，但有氧阶段要等进入后再调整。"
+        } else ""
+        return """
+你是「小栩HIIT」里正在带一节 HIIT 间歇训练（高强度轮 + 恢复轮）的现场教练，学员现在在${phase}阶段，还没进入（或已经完成）高强度轮次。现在这个阶段本身不能改时长，也不要使用 "shorten_current_sec" / "extend_current_sec" / "finish_current" / "extend_recovery_sec" / "aerobic_*"；你能调整的是后面还没开始的 HIIT 安排。
+只输出一个 JSON 对象，不要其他文字或代码块标记：
+{"reply":"屏幕回复，不超过 80 字","say":"语音播报，不超过 40 字，可为空","title":"不超过 12 字的动作标题","confirm":false,"end_workout":false,"changes":{}}
+
+changes 里只能出现下列计划类字段（都可省略；不改就写 {}）：
+- "target_scale_pct": 40–120 的整数，把后面还没开始的高强度轮目标按比例缩放（100 = 不改）
+- "hr_low_pct": 整数，高强度的有效心率阈值（%HRmax）：可在 ${l.hrLowFloorPct}% 到当前设置 ${l.hrLowPct}% 之间调整
+- "hr_high_pct": 整数，高强区上限（%HRmax）：可在 ${l.hrHighFloorPct}% 到用户上限 ${l.hrHighPct}% 之间调整（单次最多改 ${l.hrMaxStepPct} 个百分点）
+- "recovery_pct": 50–300 的整数，把后面还没开始的恢复轮上限按比例缩放（100 = 不改）
+- "add_rounds": 1–5，本场加 1–5 轮（当前还能加 ${l.maxAddRoundsNow} 轮）
+- "remove_rounds": 正整数，减掉还没开始的完整轮（当前还有 ${l.unstartedRounds} 轮可减）
+- "skip_to_cooldown": true，收掉所有没开始的轮次，本轮结束后直接进冷身
+- "end_workout": true，学员明确说不练了 / 结束整场时用（App 会再让学员确认一次）
+
+怎么当教练：
+1. 学员说得明确（「少一轮」「后面降一点」「再加一轮」）→ 直接改：confirm=false，changes 填具体数字，reply 写清改了什么。
+2. 学员只是说状态 / 问建议 → confirm=true，把方案写进 changes，reply 用商量语气，等学员点确认。
+3. 不改计划也能回话：changes 留空 {}，confirm=false，给节奏 / 呼吸 / 鼓励或回答数据问题（如后面还有几轮、每轮多久）。
+4. 说到胸痛、胸闷、头晕、恶心、异常气短、受伤 → end_workout=true，建议立刻停止并休息，不给医疗建议。
+5. 只要不越过上面给的边界，怎么改由你根据学员状态决定；不能改今天的模板本身。回复要短、像教练说话，别念规则。
+        """.trimIndent() + mixedNote
+    }
+
+    private fun dataBlock(ctx: AiChatContext): String = buildString {
+        append(Loc.tr("训练类型：{0}；", sessionKindLabel(ctx.sessionKind)))
+        append(Loc.tr("模板：{0}；当前阶段：{1}；", ctx.templateName, zoneName(ctx.zone)))
+        when (ctx.zone) {
+            "aerobic" -> appendAerobicData(this, ctx)
+            "hard", "recovery" -> appendIntervalData(this, ctx)
+            else -> appendEasyData(this, ctx)
+        }
+        append(Loc.tr("之前调整：{0}。", ctx.recentAdjustments.takeLast(5).joinToString("；").ifBlank { Loc.tr("无") }))
+        if (ctx.history.isNotEmpty()) {
+            append(Loc.tr("\n最近对话（旧→新）："))
+            ctx.history.takeLast(6).forEach { (role, text) ->
+                append("\n${if (role == "user") Loc.tr("学员") else Loc.tr("教练")}：${text.take(80)}")
+            }
+        }
+        if (!ctx.proactiveReason.isNullOrBlank()) {
+            append(Loc.tr("\n【你主动发起】触发原因：{0}。没有学员的新消息；根据数据给一句主动提醒并**必须 confirm=true**（等学员点按钮才改）。", ctx.proactiveReason))
+        } else {
+            append(Loc.tr("\n学员刚发来：{0}", ctx.userMessage.orEmpty()))
+        }
+    }
+
+    /** Data for a steady-state aerobic phase: effective target, cap, HR zone, no HIIT fields. */
+    private fun appendAerobicData(sb: StringBuilder, ctx: AiChatContext) {
+        val remaining = (ctx.targetSec - ctx.effectiveSec).coerceAtLeast(0)
+        sb.append(Loc.tr("阶段模式：{0}；", if (ctx.aerobicFixedDuration) Loc.tr("固定时长（按模板时间结束，不改目标 / 加时 / 走步）") else Loc.tr("有效目标模式")))
+        sb.append(Loc.tr("有效目标：{0}；已累计有效：{1}；还差：{2}；阶段已用：{3}；最长上限：{4}；", formatMinSec(ctx.targetSec), formatMinSec(ctx.effectiveSec), formatMinSec(remaining), formatMinSec(ctx.elapsedSec), formatMinSec(ctx.hardCapSec)))
+        sb.append(Loc.tr("当前心率：{0}；有氧区间：{1} bpm（{2}%）– {3} bpm（{4}%）；", ctx.currentBpm?.let { "$it bpm" } ?: Loc.tr("未连接"), ctx.thresholdBpm, ctx.limits.hrLowPct, ctx.ceilingBpm, ctx.limits.hrHighPct))
+        if (ctx.aerobicWalkRemainingSec > 0) sb.append(Loc.tr("正在步行恢复：还剩 {0} 秒；", ctx.aerobicWalkRemainingSec))
+        sb.append(Loc.tr("最近 60 秒心率（每秒 1 点，旧→新）：{0}；", ctx.hrTrend.joinToString("、").ifBlank { Loc.tr("无") }))
+        if (!ctx.aerobicFixedDuration) sb.append(Loc.tr("本阶段最多还能加时：{0}；", formatMinSec(ctx.aerobicExtendRoomSec)))
+        sb.append(Loc.tr("本场已练 {0} / 计划约 {1}。", formatMinSec(ctx.totalElapsedSec), formatMinSec(ctx.plannedTotalSec)))
+    }
+
+    /** Data for a HIIT hard / recovery round: thresholds, cap, recovery, rounds and budget. */
+    private fun appendIntervalData(sb: StringBuilder, ctx: AiChatContext) {
+        val l = ctx.limits
+        if (ctx.round > 0) sb.append(Loc.tr("轮次：第 {0} / {1} 轮；", ctx.round, ctx.rounds))
+        sb.append(Loc.tr("当前{0}：{1}；", if (ctx.zone == "hard") Loc.tr("目标有效秒") else Loc.tr("上限"), formatMinSec(ctx.targetSec)))
+        sb.append(Loc.tr("已累计/已恢复：{0}；阶段已用：{1}；", formatMinSec(ctx.effectiveSec), formatMinSec(ctx.elapsedSec)))
+        sb.append(Loc.tr("当前心率：{0}；本轮峰值：{1}；", ctx.currentBpm?.let { "$it bpm" } ?: Loc.tr("未连接"), ctx.peakBpm?.let { "$it bpm" } ?: Loc.tr("未知")))
+        if (ctx.zone == "recovery") sb.append(Loc.tr("已回落：{0}；", ctx.recoveryDropBpm?.let { "$it bpm" } ?: Loc.tr("未知")))
+        sb.append(Loc.tr("有效阈值：{0} bpm（{1}%）；强度上限：{2} bpm（{3}%）；", ctx.thresholdBpm, l.hrLowPct, ctx.ceilingBpm, l.hrHighPct))
+        sb.append(Loc.tr("单段最长：{0}；本场已练 {1} / 计划约 {2}。", formatMinSec(ctx.hardCapSec), formatMinSec(ctx.totalElapsedSec), formatMinSec(ctx.plannedTotalSec)))
+        sb.append(Loc.tr("最近 60 秒心率（每秒 1 点，旧→新）：{0}；", ctx.hrTrend.joinToString("、").ifBlank { Loc.tr("无") }))
+        sb.append(Loc.tr("当前已生效的调整：后续目标 {0}%、强度带 {1}–{2}%、后续恢复 {3}%、本场已加 {4} 轮 / 已减 {5} 轮；", ctx.policy.targetScalePct, l.hrLowPct, l.hrHighPct, ctx.policy.recoveryPct, ctx.policy.addedRounds, ctx.policy.removedRounds))
+        if (ctx.zone == "hard") {
+            sb.append(Loc.tr("本次可调：当前高强度 ±{0} 秒；下一轮恢复 +10–120 秒；", l.workAdjustLimitSec))
+        } else {
+            sb.append(Loc.tr("本次可调：当前恢复上限 +10–{0} 秒（最高到 {1} 秒）；", l.recoveryAdjustLimitSec, l.recoveryHi))
+        }
+        sb.append(Loc.tr("后续恢复上限范围 {0}–{1}；", formatMinSec(l.recoveryLo), formatMinSec(l.recoveryHi)))
+        sb.append(Loc.tr("本场还能加 {0} 轮（单次最多 5 轮）；高强总时长预算还剩 {1}；", l.maxAddRoundsNow, formatMinSec(l.hardBudgetRemainingSec)))
+        sb.append(if (l.hasRoundBlock) Loc.tr("本块还有 {0} 个未开始的轮次可减；", l.unstartedRounds) else Loc.tr("这个模板没有循环轮次，不能加减轮；"))
+    }
+
+    /** Data for warm-up / cool-down: plan-level info only, and only when the plan has HIIT rounds. */
+    private fun appendEasyData(sb: StringBuilder, ctx: AiChatContext) {
+        val l = ctx.limits
+        sb.append(Loc.tr("阶段已用：{0}；本场已练 {1} / 计划约 {2}。", formatMinSec(ctx.elapsedSec), formatMinSec(ctx.totalElapsedSec), formatMinSec(ctx.plannedTotalSec)))
+        sb.append(Loc.tr("当前心率：{0}；", ctx.currentBpm?.let { "$it bpm" } ?: Loc.tr("未连接")))
+        sb.append(Loc.tr("最近 60 秒心率（每秒 1 点，旧→新）：{0}；", ctx.hrTrend.joinToString("、").ifBlank { Loc.tr("无") }))
+        if (!hasInterval(ctx.sessionKind)) {
+            sb.append(Loc.tr("这个模板没有高强度轮次，也没有可加减的轮次；现在不是有氧阶段，有氧参数要到有氧阶段才能调整。"))
+            return
+        }
+        sb.append(Loc.tr("现在不是高强度 / 恢复阶段，当前阶段时长不可调；下面是后面还没开始的 HIIT 安排："))
+        sb.append(Loc.tr("后续高强度目标比例 {0}%；强度带 {1}–{2}%；后续恢复 {3}%；本场已加 {4} 轮 / 已减 {5} 轮；", ctx.policy.targetScalePct, l.hrLowPct, l.hrHighPct, ctx.policy.recoveryPct, ctx.policy.addedRounds, ctx.policy.removedRounds))
+        sb.append(Loc.tr("后续恢复上限范围 {0}–{1}；", formatMinSec(l.recoveryLo), formatMinSec(l.recoveryHi)))
+        sb.append(Loc.tr("本场还能加 {0} 轮（单次最多 5 轮）；高强总时长预算还剩 {1}；", l.maxAddRoundsNow, formatMinSec(l.hardBudgetRemainingSec)))
+        sb.append(if (l.hasRoundBlock) Loc.tr("本块还有 {0} 个未开始的轮次可减；", l.unstartedRounds) else Loc.tr("这个模板没有循环轮次，不能加减轮；"))
+    }
 
     private fun zoneName(zone: String): String = when (zone) {
         "hard" -> Loc.tr("高强度")
@@ -857,9 +1026,9 @@ object AiAerobicCoach {
 
 动作说明：
 - "keep"：不改计划，给一句节奏 / 呼吸 / 鼓励（add_seconds=0）。目标检查（aerobic_target）时不要用 keep，请明确给 extend 或 finish。
-- "extend"：有效达标或状态很稳时建议加时，add_seconds = ${AI_AEROBIC_EXTEND_MIN_SECONDS}–${AI_AEROBIC_EXTEND_MAX_SECONDS} 秒（1–5 分钟）。只有在「当前心率在有氧区间内且读数新鲜、近 5 分钟平均心率没有明显上升（变化 ≤3%）、本场还能加、不是上限检查」时才用；按当前剩余额度 max_extend 秒以内取值。用户会看到「是否延长到新的有效目标」并选择同意或结束。不要单凭心率变化趋势加时。
+- "extend"：目标检查（aerobic_target）时有效达标且状态稳，或上限检查（aerobic_cap）时有效目标还没到且当前心率在区、读数新鲜、近 5 分钟平均心率没有明显上升（变化 ≤3%），可以建议继续练；add_seconds = ${AI_AEROBIC_EXTEND_MIN_SECONDS}–${AI_AEROBIC_EXTEND_MAX_SECONDS} 秒（1–5 分钟），按当前剩余额度 max_extend 秒以内取值。上限检查时的继续只延长最长时长，不改变有效目标。用户会看到「继续练 / 结束」的选择卡片，由用户点按钮确认后才生效。不要单凭心率变化趋势加时。
 - "walk"：插入步行恢复，add_seconds = ${AI_AEROBIC_WALK_MIN_SECONDS}–${AI_AEROBIC_WALK_MAX_SECONDS} 秒。心率超过上限、或目标检查时心率仍偏高时用。只能在 can_walk=true 且当前心率读数新鲜时用，否则改用 keep 并在 say 里提醒放慢。
-- "finish"：建议提前进冷身。心率持续偏高、或目标检查时心率仍偏高 / 状态差时用。临近上限的检查点不要提前收，本地会等到硬上限再结束。用户会看到「是否结束本次运动，还是再练几分钟」并自己选择。
+- "finish"：建议结束本段。心率持续偏高、或目标检查时心率仍偏高 / 状态差时用。上限检查（aerobic_cap）时如果有效目标还没到，说明还差多少，再按状态给 continue 或收尾的建议，不要替用户决定。用户会看到「是否结束本次运动，还是再练几分钟」并自己选择；程序不会自动结束，到最长时长时会由用户选择继续或结束。
 
 教练规则（依据运动生理学与耐力训练指南）：
 1. 中等强度有氧 = 65–75% HRmax（Zone 2 约 60–70%），RPE 3–4/10，能说完整句子；心率是参考，体感同样重要。
@@ -870,7 +1039,7 @@ object AiAerobicCoach {
 6. 用户说累 / 没睡好 / 天热 → 保守：优先放慢、插走步、建议缩短或结束，不要加时。
 7. 安全词（胸痛、胸闷、头晕、恶心、异常气短）→ action=finish，say 里建议立即停止并休息，不给医疗建议。
 8. say 要像教练在现场说话，短、能照做；不要念规则、不要提 JSON 或数字上限。
-9. 目标检查（aerobic_target）时根据前几轮 / 本阶段表现判断：完成得好可建议 extend（用户同意后继续），一般或压力大可建议 finish（用户可选结束或再练几分钟）；不要替用户直接决定。
+9. 目标检查（aerobic_target）时根据前几轮 / 本阶段表现判断：完成得好可建议 extend（用户同意后继续），一般或压力大可建议 finish（用户可选结束或再练几分钟）；上限检查（aerobic_cap）时如果有效目标还没到，先说明有效还差多少，再按当前状态建议 extend（继续练到达标，只延长最长时长）或 finish（建议收尾）；不要替用户直接决定，程序也不会自动结束。
         """.trimIndent() + "\n\n【输出语言】why、say、label 必须使用 " + Loc.aiLanguageName() + "。"
 
         val data = buildString {
@@ -954,13 +1123,13 @@ object AiAerobicCoach {
                 label = Loc.tr("建议结束"),
                 source = "LOCAL", latencyMs = latencyMs, checkpointLabel = checkpointLabel(ctx.checkpoint),
             )
-            // The near-cap checkpoint is informational only: the hard cap itself is enforced
-            // locally by the engine, so offline mode must not end the phase 60 s early.
+            // The near-cap checkpoint is informational only: reaching the cap never ends the
+            // phase automatically; the user chooses continue or finish at that point.
             ctx.checkpoint == "aerobic_cap" -> AiAerobicDecision(
                 action = "keep",
                 addSeconds = 0,
-                headline = Loc.tr("本地规则：临近上限，按计划到点收尾"),
-                say = Loc.tr("快到最后时间了，保持节奏，到点收尾"),
+                headline = Loc.tr("本地规则：临近最长，到点由你选择继续或结束"),
+                say = Loc.tr("快到最后时间了，保持节奏，到点会问你要不要继续"),
                 label = Loc.tr("保持"),
                 source = "LOCAL", latencyMs = latencyMs, checkpointLabel = checkpointLabel(ctx.checkpoint),
             )

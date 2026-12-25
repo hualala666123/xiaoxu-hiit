@@ -49,7 +49,7 @@ object AiAgentTools {
             arr.put(
                 fn(
                     name = "query_history",
-                    description = "列出这台手机上保存的 HIIT 训练记录摘要（本地执行）。用户问自己的历史、对比、趋势、哪次最好/最差时先用它。",
+                    description = "列出这台手机上保存的训练记录摘要（含 HIIT 间歇与稳态有氧，本地执行）。用户问自己的历史、对比、趋势、哪次最好/最差时先用它。",
                     properties = JSONObject()
                         .put(
                             "days",
@@ -81,7 +81,7 @@ object AiAgentTools {
             arr.put(
                 fn(
                     name = "get_session_detail",
-                    description = "读取某一次训练的完整数据：各阶段、每轮用时、心率区间停留、高强度达标、恢复与 AI 调整（本地执行）。用 query_history 返回的 #编号指定，或按条件选一条。",
+                    description = "读取某一次训练的完整数据：训练类型、各阶段、每轮用时、心率区间停留、高强度达标、稳态有氧有效在区、恢复与 AI 调整（本地执行）。用 query_history 返回的 #编号指定，或按条件选一条。",
                     properties = JSONObject()
                         .put(
                             "session_id",

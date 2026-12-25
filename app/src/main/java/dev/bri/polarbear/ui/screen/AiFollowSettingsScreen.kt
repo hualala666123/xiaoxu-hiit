@@ -297,17 +297,15 @@ fun AiFollowSettingsScreen(
                     )
                 }
                 val previewSettings = AiFollowSettings(targetPct = targetPct, thresholdPct = thresholdPct)
-                val firstPct = aiTargetPctFor(hardSec, previewSettings, isFirstHard = true)
-                val laterPct = aiTargetPctFor(hardSec, previewSettings, isFirstHard = false)
-                val firstTargetSec = aiInitialTarget(hardSec, previewSettings, isFirstHard = true)
-                val laterTargetSec = aiInitialTarget(hardSec, previewSettings, isFirstHard = false)
+                val targetPctNow = aiTargetPctFor(hardSec, previewSettings, isFirstHard = true)
+                val targetSecNow = aiInitialTarget(hardSec, previewSettings, isFirstHard = true)
                 val aerobicPreview = aerobic?.let {
                     Loc.tr("；有氧 {0}% → {1}", targetPct, formatMinSec(aiAerobicInitialTarget(it.durationSeconds, previewSettings)))
                 }.orEmpty()
                 AiSettingRow(
                     title = Loc.tr("初始目标"),
                     sub = if (hard?.let(::isTimedShortInterval) == true) Loc.tr("当前首个高强段为短间歇，按模板时间切段；下列达标参数只用于较长的高强段。")
-                        else Loc.tr("模板 {0}：首轮 {1}% → {2}；之后 {3}% → {4}{5}", formatMinSec(hardSec), firstPct, formatMinSec(firstTargetSec), laterPct, formatMinSec(laterTargetSec), aerobicPreview),
+                        else Loc.tr("模板 {0}：{1}% → {2}{3}", formatMinSec(hardSec), targetPctNow, formatMinSec(targetSecNow), aerobicPreview),
                 ) {
                     AiSettingStepper(
                         value = "$targetPct%",
@@ -316,7 +314,7 @@ fun AiFollowSettingsScreen(
                     )
                 }
                 Text(
-                    text = Loc.tr("首个高强度轮次心率升得慢，目标自动低 10%；短于 2 分钟的间歇自动用 75% 目标。AI 再按现场表现加减。"),
+                    text = Loc.tr("首轮和短于 2 分钟的间歇也严格按你设置的初始目标计算，不再自动降低；训练中 AI 只在边界内按现场表现加减。"),
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
                     color = Ink2,
@@ -334,7 +332,7 @@ fun AiFollowSettingsScreen(
                     )
                 }
                 Text(
-                    text = Loc.tr("最大心率 {0} bpm；只累计 ≥ 此值时的秒数（{1} 红区内）。短于 2 分钟的高强度段自动用 80%，不靠加时凑有效时间。", maxHr, 
+                    text = Loc.tr("最大心率 {0} bpm；只累计 ≥ 此值时的秒数（{1} 红区内）。所有高强度段都严格按此阈值计算，不再自动改成 80%。", maxHr, 
                         safeZones.first { it.slot == ZoneSlot.HARD }.pctLabel()
                     ),
                     fontSize = 12.sp,
@@ -454,7 +452,7 @@ fun AiFollowSettingsScreen(
                     )
                 }
                 Text(
-                    text = Loc.tr("轮数默认跟随模板（{0} 轮）；训练中 AI 可通过聊天加减未开始的轮次（单次最多 5 轮，本场最多 +100% 轮数，且高强总时长含加时与加轮 ≤ 原计划 200%），也能改当前轮时长、后续目标/强度带/恢复；提前结束整场只作建议，需你确认。峰值 ≥97% HRmax 持续 5 秒本地强制提前收并延长恢复 15 秒。", rounds),
+                    text = Loc.tr("轮数默认跟随模板（{0} 轮）；训练中 AI 可通过聊天加减未开始的轮次（单次最多 5 轮，本场最多 +100% 轮数，且高强总时长含加时与加轮 ≤ 原计划 200%），也能改当前轮时长、后续目标/强度带/恢复；提前结束整场只作建议，需你确认。峰值 ≥97% HRmax（或你设置的红区上限更高时取该上限）持续 5 秒本地强制提前收并延长恢复 15 秒。", rounds),
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
                     color = Ink2,

@@ -1137,7 +1137,7 @@ class AiCoachViewModel(application: Application) : AndroidViewModel(application)
 
     companion object {
         private const val SYSTEM_PROMPT =
-            "你是「HIIT 心率训练」App 里的 AI 教练，擅长分析 HIIT 训练记录、总结训练趋势、根据用户情况定制 HIIT 训练模板。" +
+            "你是「小栩HIIT」App 里的 AI 教练，擅长分析 HIIT 间歇训练和稳态有氧记录、总结训练趋势、根据用户情况定制训练模板。" +
                 "请用简体中文简洁回答，分点表述，结论先行。不要做医学诊断；涉及疾病、胸痛、头晕等情况时建议就医。"
     }
 }

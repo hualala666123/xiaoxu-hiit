@@ -50,6 +50,8 @@ import dev.bri.polarbear.workout.AI_AEROBIC_LOW_GRACE_SECONDS
 import dev.bri.polarbear.workout.AI_AEROBIC_EXTEND_MIN_SECONDS
 import dev.bri.polarbear.workout.AI_AEROBIC_MAX_TEMPLATE_PCT
 import dev.bri.polarbear.workout.AI_AEROBIC_SESSION_EXTEND_CAP_SECONDS
+import dev.bri.polarbear.workout.AI_AEROBIC_USER_CAP_TEMPLATE_PCT
+import dev.bri.polarbear.workout.AI_AEROBIC_USER_SESSION_EXTEND_CAP_SECONDS
 import dev.bri.polarbear.workout.AI_AEROBIC_WALKS_PER_PHASE
 import dev.bri.polarbear.workout.AI_AEROBIC_WALK_GAP_SECONDS
 import dev.bri.polarbear.workout.AI_AEROBIC_WALK_MAX_SECONDS
@@ -81,6 +83,7 @@ import dev.bri.polarbear.workout.WorkoutMode
 import dev.bri.polarbear.workout.ZoneRange
 import dev.bri.polarbear.workout.ZoneSlot
 import dev.bri.polarbear.workout.advanceHeartRateStreak
+import dev.bri.polarbear.workout.aerobicCapExtendNeeded
 import dev.bri.polarbear.workout.aerobicCruiseCue
 import dev.bri.polarbear.workout.CruiseCue
 import dev.bri.polarbear.workout.fixedPhaseComplete
@@ -135,6 +138,9 @@ private const val AEROBIC_FIRST_CHECK_SECONDS = 300
 private const val AEROBIC_CHECK_INTERVAL_SECONDS = 600
 /** Near the cap AI gets a final check 60 s before time runs out. */
 private const val AEROBIC_CAP_CHECK_LEAD_SECONDS = 60
+/** Extra time appended when the user chooses 继续锻炼 after the plan has finished. */
+private const val CONTINUE_AEROBIC_SECONDS = 300
+private const val CONTINUE_EASY_SECONDS = 300
 
 /** How long to wait before nagging about an out-of-zone reading, and what to say. */
 private data class ZoneRule(val graceSeconds: Int, val text: String)
@@ -163,6 +169,8 @@ fun nextAiCheckpointHint(s: WorkoutState.Active): String? {
             val cap = s.aerobicCapNow
             when {
                 s.aerobicWalkRemaining > 0 -> Loc.tr("步行恢复中（{0}）", formatMinSec(s.aerobicWalkRemaining))
+                s.aiAerobicOffer != null && s.effectiveSeconds < target -> Loc.tr("等待你选择继续或结束")
+                s.phaseElapsedSeconds >= cap && s.effectiveSeconds < target -> Loc.tr("已到最长 · 等你选择继续或结束")
                 mask and CP_TARGET == 0 -> if (s.effectiveSeconds >= target) {
                     Loc.tr("到达目标（即将检查）")
                 } else {
@@ -295,8 +303,18 @@ data class AerobicOffer(
     val reason: String?,
     val latencyMs: Long,
     val atMillis: Long,
+    /** Effective seconds accumulated when the offer was created (used for "还差" wording). */
+    val effectiveSec: Int = 0,
+    /**
+     * Cap-only offer (the hard cap was reached before the effective target): choosing "continue"
+     * only raises the cap and keeps the effective target unchanged, so the configured target
+     * percentage stays meaningful.
+     */
+    val capOnly: Boolean = false,
 ) {
     val canExtend: Boolean get() = extendSec >= AI_AEROBIC_EXTEND_MIN_SECONDS
+    /** Effective seconds still missing to the target when the offer was created. */
+    val remainingSec: Int get() = (oldTargetSec - effectiveSec).coerceAtLeast(0)
 }
 
 sealed class WorkoutState {
@@ -378,6 +396,10 @@ sealed class WorkoutState {
         val roundAdjustment: LiveRoundAdjustment? = null,
         /** Aerobic checkpoint waiting for the user to confirm extension or finish. */
         val aiAerobicOffer: AerobicOffer? = null,
+        /** The planned workout is over: waiting for the user's 结束 / 继续锻炼 choice (never auto-saved). */
+        val planEnded: Boolean = false,
+        /** Label of what 继续锻炼 will add, e.g. 再来一轮（1:00 + 恢复 2:00）. */
+        val planEndContinueText: String = "",
     ) : WorkoutState() {
         val current: PlanPhase get() = plan[currentIndex]
         val next: PlanPhase? get() = plan.getOrNull(currentIndex + 1)
@@ -918,7 +940,7 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
             hardPeakBpm = peak,
             recoveryMet = recoveryMet,
             recoveryStableSeconds = if (recoveryMet) active.recoveryStableSeconds else 0,
-            aiPeakHighSeconds = if (isSafetyHigh(bpm, active.maxHr)) active.aiPeakHighSeconds else 0,
+            aiPeakHighSeconds = if (isSafetyHigh(bpm, active.maxHr, safetyPeakPct(active.zones))) active.aiPeakHighSeconds else 0,
         )
         if (status == ZoneStatus.IN_ZONE) {
             _state.value = withReading.copy(outOfZoneSignaled = false)
@@ -1080,7 +1102,7 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
                 delay(200)
                 val active = _state.value as? WorkoutState.Active ?: break
                 val now = SystemClock.elapsedRealtime()
-                if (active.isPaused) {
+                if (active.isPaused || active.planEnded) {
                     lastTick = now
                     carryMs = 0L
                     continue
@@ -1100,7 +1122,7 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
         while (left > 0) {
             if (isSaving) return
             val s = _state.value as? WorkoutState.Active ?: return
-            if (s.isPaused) return
+            if (s.isPaused || s.planEnded) return
             if (s.isAdaptive) {
                 advanceSmartSecond(s)
                 left -= 1
@@ -1362,7 +1384,8 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
         val inZone = fresh && bpm != null && bpm >= thresholdBpm
         val effective = s.effectiveSeconds + if (inZone) 1 else 0
         // A short packet gap holds the streak, but only a new high reading can advance it.
-        val highPeakSec = advanceHeartRateStreak(s.aiPeakHighSeconds, isSafetyHigh(bpm, s.maxHr), fresh)
+        val safetyPct = safetyPeakPct(s.zones)
+        val highPeakSec = advanceHeartRateStreak(s.aiPeakHighSeconds, isSafetyHigh(bpm, s.maxHr, safetyPct), fresh)
         val updated = s.copy(
             phaseElapsedSeconds = actual,
             elapsedSeconds = elapsed,
@@ -1392,7 +1415,7 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
                 latencyMs = 0L,
                 checkpointLabel = Loc.tr("安全闸"),
                 atMillis = System.currentTimeMillis(),
-                reason = Loc.tr("心率 ≥{0}% HRmax 持续 {1} 秒", AI_SAFETY_PEAK_PCT, AI_SAFETY_PEAK_SECONDS),
+                reason = Loc.tr("心率 ≥{0}% HRmax 持续 {1} 秒", safetyPct, AI_SAFETY_PEAK_SECONDS),
             )
             aiEpoch += 1
             val safeCard = AiChatItem(
@@ -1450,7 +1473,8 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
             updated.aiChat.none { it.pending }
         ) {
             val ceiling = updated.bpmHigh
-            if (bpm >= ceiling || bpm * 100 >= updated.maxHr * 95) {
+            // Trigger exactly at the user's (or AI-lowered) ceiling — no hidden 95 % override.
+            if (bpm >= ceiling) {
                 val reason = Loc.tr("高强度第 {0} 轮：心率 {1} 已到或超过上限 {2} bpm", updated.current.roundIndex ?: 1, bpm, ceiling) +
                     Loc.tr("（本段峰值 {0}，有效阈值 {1} bpm，目标 {2} 秒 / 已累计 {3} 秒）", updated.hardPeakBpm ?: bpm, updated.bpmLow, updated.aiTargetSeconds, effective)
                 if (maybeTriggerProactive(updated, reason)) return
@@ -1705,7 +1729,7 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
             aerobicGuidance = guidance,
             aerobicWalkRemaining = walkRemain,
             aerobicWalkTotal = if (walkRemain > 0) s.aerobicWalkTotal else 0,
-            aiPeakHighSeconds = advanceHeartRateStreak(s.aiPeakHighSeconds, isSafetyHigh(bpm, s.maxHr), fresh),
+            aiPeakHighSeconds = advanceHeartRateStreak(s.aiPeakHighSeconds, isSafetyHigh(bpm, s.maxHr, safetyPeakPct(s.zones)), fresh),
         )
         if (updated.aiPeakHighSeconds >= AI_SAFETY_PEAK_SECONDS) {
             aiEpoch += 1
@@ -1722,19 +1746,29 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
             )
             return
         }
-        // The hard cap is a local time limit and must be enforced immediately: never wait for a
-        // pending checkpoint, a chat confirmation card or a walk prompt. Walk breaks add their
-        // own seconds to the cap, so a walk consumes wall-clock time without changing the
-        // remaining in-zone opportunity; the cap shown in the UI includes walk seconds.
+        // Fixed-duration aerobic phases end on the template clock. For target-based AI aerobic
+        // phases the cap never ends the phase on its own: reaching it asks the user to choose
+        // between continuing (cap extended, effective target kept) and finishing. While that
+        // choice is pending the phase keeps running and counting in-zone seconds.
         if (fixedPhaseComplete(actual, cap)) {
-            aiEpoch += 1
-            finishCurrentPhase(
-                updated.copy(aiPendingCheckpoint = null, aiThinking = false),
-                status = if (fixed || effective >= target) "COMPLETED" else "TIME_UP",
-                actualSeconds = actual,
-                effectiveSeconds = effective,
-                prefix = if (!fixed && effective >= target) Loc.tr("达标，") else Loc.tr("时间到，"),
-            )
+            if (fixed) {
+                aiEpoch += 1
+                finishCurrentPhase(
+                    updated.copy(aiPendingCheckpoint = null, aiThinking = false),
+                    status = "COMPLETED",
+                    actualSeconds = actual,
+                    effectiveSeconds = effective,
+                    prefix = Loc.tr("时间到，"),
+                )
+                return
+            }
+            val busyNow = updated.aiPendingCheckpoint != null || updated.aiThinking ||
+                updated.aiChat.any { it.pending }
+            _state.value = if (updated.aiAerobicOffer == null && !busyNow) {
+                withLocalCapOffer(updated)
+            } else {
+                updated
+            }
             return
         }
         if (fixed) {
@@ -1758,6 +1792,123 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
             }
         }
         _state.value = updated
+    }
+
+    /**
+     * The aerobic cap is reached and the effective target has not been met (or the target was met
+     * right at the cap): never finish silently. Build a local offer so the user chooses between
+     * continuing (cap extended; the effective target is kept when it is still unmet) and ending.
+     */
+    private fun withLocalCapOffer(s: WorkoutState.Active): WorkoutState.Active {
+        val phase = s.current
+        val target = s.aiTargetSeconds
+        val effective = s.effectiveSeconds
+        val cap = s.aerobicCapSeconds
+        val targetMet = effective >= target
+        val capLimit = if (targetMet) {
+            maxOf(phase.durationSeconds * AI_AEROBIC_MAX_TEMPLATE_PCT / 100,
+                phase.durationSeconds * AI_AEROBIC_USER_CAP_TEMPLATE_PCT / 100)
+        } else {
+            phase.durationSeconds * AI_AEROBIC_USER_CAP_TEMPLATE_PCT / 100
+        }
+        val sessionLimit = if (targetMet) AI_AEROBIC_SESSION_EXTEND_CAP_SECONDS
+        else AI_AEROBIC_USER_SESSION_EXTEND_CAP_SECONDS
+        val sessionLeft = (sessionLimit - aerobicSessionExtendedSeconds).coerceAtLeast(0)
+        val extendRoom = minOf((capLimit - cap).coerceAtLeast(0), sessionLeft)
+        val wanted = if (targetMet) 180 else aerobicCapExtendNeeded((target - effective).coerceAtLeast(0), s.aiFollow.targetPct)
+        val extendSec = minOf(wanted, extendRoom).coerceAtLeast(0)
+        val canExtend = extendSec >= AI_AEROBIC_EXTEND_MIN_SECONDS
+        val targetPct = s.aiFollow.targetPct.coerceIn(60, 100)
+        val addTargetSec = if (canExtend && targetMet) {
+            Math.round(extendSec * targetPct / 100.0).toInt().coerceAtLeast(1)
+        } else 0
+        val newTarget = target + addTargetSec
+        val newCap = cap + extendSec
+        val newPct = if (targetMet) {
+            Math.round(newTarget * 100.0 / phase.durationSeconds.coerceAtLeast(1)).toInt()
+        } else {
+            Math.round(target * 100.0 / phase.durationSeconds.coerceAtLeast(1)).toInt()
+        }
+        val remaining = (target - effective).coerceAtLeast(0)
+        val headline = if (targetMet) {
+            Loc.tr("已到最长 {0}，有效目标已达成", formatMinSec(cap))
+        } else {
+            Loc.tr("已到最长 {0}，有效还差 {1}", formatMinSec(cap), formatMinSec(remaining))
+        }
+        val say = when {
+            targetMet && canExtend -> Loc.tr("最长 {0} 到了，目标已经达成。要再练几分钟，还是现在结束？", formatMinSec(cap))
+            targetMet -> Loc.tr("最长 {0} 到了，目标已经达成。现在结束吗？", formatMinSec(cap))
+            canExtend -> Loc.tr("最长 {0} 到了，有效还差 {1}。要继续练到达标，还是现在结束？", formatMinSec(cap), formatMinSec(remaining))
+            else -> Loc.tr("最长 {0} 到了，有效还差 {1}，已到本场上限。现在结束吗？", formatMinSec(cap), formatMinSec(remaining))
+        }
+        val atMillis = System.currentTimeMillis()
+        val ui = AiDecisionUi(
+            zone = "aerobic",
+            rounds = phase.totalRounds ?: 0,
+            round = phase.roundIndex ?: 0,
+            label = Loc.tr("待你选择"),
+            headline = headline,
+            say = say,
+            source = "LOCAL",
+            latencyMs = 0L,
+            checkpointLabel = Loc.tr("上限检查"),
+            atMillis = atMillis,
+        )
+        val primaryText = if (canExtend) Loc.tr("继续练（最长延到 {0}）", formatMinSec(newCap)) else Loc.tr("结束本段")
+        val optionLines = listOfNotNull(
+            Loc.tr("建议：{0}", if (canExtend) Loc.tr("继续练") else Loc.tr("结束")),
+            Loc.tr("选项 1：{0}", primaryText),
+            if (canExtend) Loc.tr("选项 2：{0}", Loc.tr("结束本段")) else null,
+        )
+        val chatId = nextChatId()
+        val card = AiChatItem(
+            id = chatId,
+            role = "ai",
+            kind = "checkpoint",
+            source = "LOCAL",
+            label = Loc.tr("待你选择"),
+            text = headline,
+            headline = headline,
+            say = say,
+            latencyMs = 0L,
+            checkpointLabel = Loc.tr("上限检查"),
+            zone = "aerobic",
+            execLines = optionLines,
+            atMillis = atMillis,
+        )
+        val offer = AerobicOffer(
+            chatId = chatId,
+            checkpoint = "aerobic_cap",
+            phaseIndex = s.currentIndex,
+            epoch = aiEpoch,
+            planRev = planRevision,
+            source = "LOCAL",
+            recommendExtend = canExtend,
+            extendSec = extendSec,
+            addTargetSec = addTargetSec,
+            oldTargetSec = target,
+            newTargetSec = newTarget,
+            oldCapSec = cap,
+            newCapSec = newCap,
+            newTargetPct = newPct,
+            templateSec = phase.durationSeconds,
+            headline = headline,
+            say = say,
+            reason = null,
+            latencyMs = 0L,
+            atMillis = atMillis,
+            effectiveSec = effective,
+            capOnly = !targetMet,
+        )
+        val next = s.copy(
+            aiDecision = ui,
+            aiMessages = (s.aiMessages + ui).takeLast(40),
+            aiChat = (s.aiChat + card).takeLast(80),
+            aiUnread = if (chatPanelOpen) 0 else s.aiUnread + 1,
+            aiAerobicOffer = offer,
+        )
+        if (!s.isPaused && say.isNotBlank()) app.voiceCoach.announce(say)
+        return next
     }
 
     private fun buildAerobicContext(s: WorkoutState.Active, checkpoint: String): AiAerobicContext {
@@ -1786,10 +1937,19 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
         val zr = s.effectiveZones.first { it.slot == ZoneSlot.AEROBIC }
         val lowBpm = HrMath.bpm(s.maxHr, zr.lowPct)
         val highBpm = HrMath.bpm(s.maxHr, zr.highPct)
+        val capOnlyCtx = checkpoint == "aerobic_cap"
         val capMax = s.current.durationSeconds * AI_AEROBIC_MAX_TEMPLATE_PCT / 100
         val sessionLeft = (AI_AEROBIC_SESSION_EXTEND_CAP_SECONDS - aerobicSessionExtendedSeconds).coerceAtLeast(0)
-        val extendRoom = minOf(AI_AEROBIC_EXTEND_MAX_SECONDS, (capMax - s.aerobicCapSeconds).coerceAtLeast(0), sessionLeft)
-        val canExtend = checkpoint == "aerobic_target" && extendRoom >= AI_AEROBIC_EXTEND_MIN_SECONDS
+        val extendRoom = if (capOnlyCtx) {
+            // Near the cap without the target yet: "continue" is the user's call and may extend
+            // past the AI limits (up to the generous user safety bound).
+            val userCapMax = s.current.durationSeconds * AI_AEROBIC_USER_CAP_TEMPLATE_PCT / 100
+            val userSessionLeft = (AI_AEROBIC_USER_SESSION_EXTEND_CAP_SECONDS - aerobicSessionExtendedSeconds).coerceAtLeast(0)
+            minOf((userCapMax - s.aerobicCapSeconds).coerceAtLeast(0), userSessionLeft)
+        } else {
+            minOf(AI_AEROBIC_EXTEND_MAX_SECONDS, (capMax - s.aerobicCapSeconds).coerceAtLeast(0), sessionLeft)
+        }
+        val canExtend = (checkpoint == "aerobic_target" || capOnlyCtx) && extendRoom >= AI_AEROBIC_EXTEND_MIN_SECONDS
         val canWalk = aerobicWalksThisPhase < AI_AEROBIC_WALKS_PER_PHASE &&
             (elapsed - aerobicLastWalkAt) >= AI_AEROBIC_WALK_GAP_SECONDS &&
             s.aerobicWalkRemaining == 0 && elapsed >= 60
@@ -1896,10 +2056,16 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
         val capMax = phase.durationSeconds * AI_AEROBIC_MAX_TEMPLATE_PCT / 100
         val sessionLeft = (AI_AEROBIC_SESSION_EXTEND_CAP_SECONDS - aerobicSessionExtendedSeconds).coerceAtLeast(0)
         val extendRoom = minOf(AI_AEROBIC_EXTEND_MAX_SECONDS, (capMax - s.aerobicCapSeconds).coerceAtLeast(0), sessionLeft)
+        // User-approved "keep going" near/at the cap may extend past the AI limits.
+        val userCapMax = phase.durationSeconds * AI_AEROBIC_USER_CAP_TEMPLATE_PCT / 100
+        val userSessionLeft = (AI_AEROBIC_USER_SESSION_EXTEND_CAP_SECONDS - aerobicSessionExtendedSeconds).coerceAtLeast(0)
+        val userRoom = minOf((userCapMax - s.aerobicCapSeconds).coerceAtLeast(0), userSessionLeft)
         val phaseBase = completedActualSeconds()
         val phaseSampleCount = recordedSamples.count { it.elapsedSec > phaseBase }
-        val canExtendNow = checkpoint == "aerobic_target" && fresh && inZone && !walking &&
-            extendRoom >= AI_AEROBIC_EXTEND_MIN_SECONDS && phaseSampleCount >= 30
+        val capOnly = checkpoint == "aerobic_cap"
+        val roomForOffer = if (capOnly) userRoom else extendRoom
+        val canExtendNow = (checkpoint == "aerobic_target" || capOnly) && fresh && inZone && !walking &&
+            roomForOffer >= AI_AEROBIC_EXTEND_MIN_SECONDS && phaseSampleCount >= 30
         val canWalkNow = aerobicWalksThisPhase < AI_AEROBIC_WALKS_PER_PHASE &&
             (s.phaseElapsedSeconds - aerobicLastWalkAt) >= AI_AEROBIC_WALK_GAP_SECONDS &&
             s.aerobicWalkRemaining == 0 && s.phaseElapsedSeconds >= 60 && fresh && bpm != null
@@ -1915,23 +2081,36 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
 
         // Aerobic extension and finishing both need an explicit user choice. The model's
         // judgement (or local fallback) is shown as a proposal with two options.
-        if (atTarget || action == "finish") {
+        if (atTarget || action == "finish" || (capOnly && action == "extend")) {
             val recommendExtend = requested == "extend" && canExtendNow
-            val canOfferExtend = fresh && !walking && extendRoom >= AI_AEROBIC_EXTEND_MIN_SECONDS
+            // Offer the "keep going" option whenever there is room, even if the HR reading is
+            // momentarily stale or a walk break is running: choosing it re-checks those conditions
+            // and keeps the card open, instead of showing a card whose only button ends the phase.
+            val canOfferExtend = roomForOffer >= AI_AEROBIC_EXTEND_MIN_SECONDS
+            val neededCapSec = aerobicCapExtendNeeded((s.aiTargetSeconds - s.effectiveSeconds).coerceAtLeast(0), s.aiFollow.targetPct)
             val extendSec = when {
+                // Cap check without the target yet: continuing is cap-only and sized to reach the
+                // effective target (never shrinks the target).
+                capOnly && recommendExtend -> minOf(maxOf(decision.addSeconds, neededCapSec), roomForOffer)
+                capOnly && canOfferExtend -> minOf(180, roomForOffer)
                 recommendExtend ->
-                    minOf(decision.addSeconds.coerceIn(AI_AEROBIC_EXTEND_MIN_SECONDS, AI_AEROBIC_EXTEND_MAX_SECONDS), extendRoom)
-                canOfferExtend -> minOf(180, extendRoom)
+                    minOf(decision.addSeconds.coerceIn(AI_AEROBIC_EXTEND_MIN_SECONDS, AI_AEROBIC_EXTEND_MAX_SECONDS), roomForOffer)
+                canOfferExtend -> minOf(180, roomForOffer)
                 else -> 0
             }.coerceAtLeast(0)
             val targetPct = s.aiFollow.targetPct.coerceIn(60, 100)
-            val addTargetSec = if (extendSec > 0) {
+            val addTargetSec = if (extendSec > 0 && !capOnly) {
                 Math.round(extendSec * targetPct / 100.0).toInt().coerceAtLeast(1)
             } else 0
             val newTarget = s.aiTargetSeconds + addTargetSec
             val newCap = s.aerobicCapSeconds + extendSec
-            val newPct = Math.round(newTarget * 100.0 / phase.durationSeconds.coerceAtLeast(1)).toInt()
+            val newPct = if (capOnly) {
+                Math.round(s.aiTargetSeconds * 100.0 / phase.durationSeconds.coerceAtLeast(1)).toInt()
+            } else {
+                Math.round(newTarget * 100.0 / phase.durationSeconds.coerceAtLeast(1)).toInt()
+            }
             val offerHeadline = when {
+                recommendExtend && capOnly -> decision.headline.ifBlank { Loc.tr("已到最长时长，继续练到目标？") }
                 recommendExtend -> decision.headline
                 requested == "extend" -> Loc.tr("本地校验：当前条件不满足加时")
                 decision.headline.isNotBlank() -> decision.headline
@@ -1948,7 +2127,9 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
             val offerReason = if (rejected) {
                 listOfNotNull(decision.reason, Loc.tr("本地校验未通过（读数/区间/数据量/检查点）")).joinToString("；")
             } else decision.reason
-            val offerLabel = if (recommendExtend) Loc.tr("建议加时") else Loc.tr("建议结束")
+            val offerLabel = if (recommendExtend) {
+                if (capOnly) Loc.tr("建议继续") else Loc.tr("建议加时")
+            } else Loc.tr("建议结束")
             val aiAnswered = decision.source == "AI"
             val checkpointLabel = decision.checkpointLabel.ifBlank { AiAerobicCoach.checkpointLabel(checkpoint) }
             val ui = AiDecisionUi(
@@ -1964,12 +2145,19 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
                 atMillis = System.currentTimeMillis(),
                 reason = offerReason,
             )
-            val primaryText = if (recommendExtend) {
-                Loc.tr("同意，延长到 {0}（模板 {1}%）", formatMinSec(newTarget), newPct)
-            } else Loc.tr("结束本次运动")
+            val primaryText = when {
+                recommendExtend && capOnly -> Loc.tr("继续练（最长延到 {0}）", formatMinSec(newCap))
+                recommendExtend -> Loc.tr("同意，延长到 {0}（模板 {1}%）", formatMinSec(newTarget), newPct)
+                capOnly -> Loc.tr("结束本段")
+                else -> Loc.tr("结束本次运动")
+            }
             val secondaryText = when {
-                recommendExtend -> Loc.tr("就此结束")
-                extendSec >= AI_AEROBIC_EXTEND_MIN_SECONDS -> Loc.tr("再练 {0}", formatMinSec(extendSec))
+                recommendExtend -> if (capOnly) Loc.tr("结束本段") else Loc.tr("就此结束")
+                extendSec >= AI_AEROBIC_EXTEND_MIN_SECONDS -> if (capOnly) {
+                    Loc.tr("继续练（最长延到 {0}）", formatMinSec(newCap))
+                } else {
+                    Loc.tr("再练 {0}", formatMinSec(extendSec))
+                }
                 else -> null
             }
             val optionLines = listOfNotNull(
@@ -2015,6 +2203,8 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
                 reason = offerReason,
                 latencyMs = decision.latencyMs,
                 atMillis = ui.atMillis,
+                effectiveSec = s.effectiveSeconds,
+                capOnly = capOnly,
             )
             val updated = s.copy(
                 aiThinking = false,
@@ -2134,14 +2324,20 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
         if (extend && offer.canExtend) {
             val phase = s.current
             val capMax = phase.durationSeconds * AI_AEROBIC_MAX_TEMPLATE_PCT / 100
-            val sessionLeft = (AI_AEROBIC_SESSION_EXTEND_CAP_SECONDS - aerobicSessionExtendedSeconds).coerceAtLeast(0)
-            val room = minOf(offer.extendSec, (capMax - s.aerobicCapSeconds).coerceAtLeast(0), sessionLeft)
+            val userCapMax = phase.durationSeconds * AI_AEROBIC_USER_CAP_TEMPLATE_PCT / 100
+            val sessionLimit = if (offer.capOnly) AI_AEROBIC_USER_SESSION_EXTEND_CAP_SECONDS
+            else AI_AEROBIC_SESSION_EXTEND_CAP_SECONDS
+            val sessionLeft = (sessionLimit - aerobicSessionExtendedSeconds).coerceAtLeast(0)
+            val capLimit = if (offer.capOnly) maxOf(capMax, userCapMax) else capMax
+            val room = minOf(offer.extendSec, (capLimit - s.aerobicCapSeconds).coerceAtLeast(0), sessionLeft)
             val fresh = s.hrFresh && s.currentBpm != null
-            if (room < AI_AEROBIC_EXTEND_MIN_SECONDS || s.aerobicWalkRemaining > 0 || !fresh) {
+            val blocked = room < AI_AEROBIC_EXTEND_MIN_SECONDS ||
+                (!offer.capOnly && (s.aerobicWalkRemaining > 0 || !fresh))
+            if (blocked) {
                 val why = when {
+                    room < AI_AEROBIC_EXTEND_MIN_SECONDS -> Loc.tr("已到本场加时上限，不能再加时")
                     s.aerobicWalkRemaining > 0 -> Loc.tr("正在步行恢复，暂时不能加时")
-                    !fresh -> Loc.tr("心率读数不新鲜，暂时不能加时，请稍后再试或选择结束")
-                    else -> Loc.tr("已到本场加时上限，不能再加时")
+                    else -> Loc.tr("心率读数不新鲜，暂时不能加时，请稍后再试或选择结束")
                 }
                 _state.value = s.copy(
                     aiAerobicOffer = offer.copy(headline = why, say = why, reason = why),
@@ -2150,13 +2346,23 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
                 return
             }
             val addCap = room
-            val addTarget = Math.round(addCap * s.aiFollow.targetPct / 100.0).toInt().coerceAtLeast(1)
+            val addTarget = if (offer.capOnly) 0 else {
+                Math.round(addCap * s.aiFollow.targetPct / 100.0).toInt().coerceAtLeast(1)
+            }
             val newTarget = s.aiTargetSeconds + addTarget
             val newCap = s.aerobicCapSeconds + addCap
             aerobicSessionExtendedSeconds += addCap
             aerobicExtendCountThisPhase += 1
-            recentAiAdjustments += Loc.tr("有氧 加时 {0} 分钟", addCap / 60)
-            val say = Loc.tr("好，再加 {0}，有效目标到 {1}", formatMinSec(addCap), formatMinSec(newTarget))
+            recentAiAdjustments += if (offer.capOnly) {
+                Loc.tr("有氧 继续练，最长延长 {0} 分钟", addCap / 60)
+            } else {
+                Loc.tr("有氧 加时 {0} 分钟", addCap / 60)
+            }
+            val say = if (offer.capOnly) {
+                Loc.tr("好，最长延长到 {0}，继续练，有效还差 {1}", formatMinSec(newCap), formatMinSec((newTarget - s.effectiveSeconds).coerceAtLeast(0)))
+            } else {
+                Loc.tr("好，再加 {0}，有效目标到 {1}", formatMinSec(addCap), formatMinSec(newTarget))
+            }
             val next = s.copy(
                 aiTargetSeconds = newTarget,
                 aiAdjustSeconds = newTarget - s.aiInitialSeconds,
@@ -2169,16 +2375,28 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
                 aiChat = updateOfferCard(
                     s.aiChat,
                     offer.chatId,
-                    Loc.tr("已同意 · 加时 {0}", formatMinSec(addCap)),
-                    listOf(Loc.tr("目标 {0} → {1}，最长 {2} → {3}", formatMinSec(offer.oldTargetSec), formatMinSec(newTarget), formatMinSec(offer.oldCapSec), formatMinSec(newCap))),
+                    if (offer.capOnly) Loc.tr("已同意 · 继续练（最长 {0}）", formatMinSec(newCap))
+                    else Loc.tr("已同意 · 加时 {0}", formatMinSec(addCap)),
+                    if (offer.capOnly) {
+                        listOf(Loc.tr("有效目标保持 {0}，最长 {1} → {2}", formatMinSec(newTarget), formatMinSec(offer.oldCapSec), formatMinSec(newCap)))
+                    } else {
+                        listOf(Loc.tr("目标 {0} → {1}，最长 {2} → {3}", formatMinSec(offer.oldTargetSec), formatMinSec(newTarget), formatMinSec(offer.oldCapSec), formatMinSec(newCap)))
+                    },
                 ),
-                aiDecision = s.aiDecision?.copy(label = Loc.tr("已加时"), say = say),
+                aiDecision = s.aiDecision?.copy(label = if (offer.capOnly) Loc.tr("继续练") else Loc.tr("已加时"), say = say),
             )
             _state.value = next
             if (!s.isPaused) app.voiceCoach.announce(say)
             return
         }
         // Finish: only an explicit user tap ends the aerobic phase here.
+        val met = s.effectiveSeconds >= s.aiTargetSeconds
+        val atCap = s.phaseElapsedSeconds >= s.aerobicCapSeconds
+        val status = when {
+            met -> "COMPLETED"
+            atCap -> "TIME_UP"
+            else -> "EARLY_FINISH"
+        }
         val done = s.copy(
             aiAerobicOffer = null,
             aiChat = updateOfferCard(
@@ -2193,10 +2411,14 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
         _state.value = done
         finishCurrentPhase(
             done,
-            status = if (s.effectiveSeconds >= s.aiTargetSeconds) "COMPLETED" else "EARLY_FINISH",
+            status = status,
             actualSeconds = s.phaseElapsedSeconds,
             effectiveSeconds = s.effectiveSeconds,
-            prefix = if (s.effectiveSeconds >= s.aiTargetSeconds) Loc.tr("达标，") else Loc.tr("提前收，"),
+            prefix = when (status) {
+                "COMPLETED" -> Loc.tr("达标，")
+                "TIME_UP" -> Loc.tr("时间到，")
+                else -> Loc.tr("提前收，")
+            },
         )
     }
 
@@ -2589,19 +2811,40 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
                         if (!baseState.isPaused && finalSay.isNotBlank()) app.voiceCoach.announce(finalSay)
                     } else {
                         val met = baseState.effectiveSeconds >= baseState.aiTargetSeconds
-                        aiEpoch += 1
-                        _state.value = updated
-                        finishCurrentPhase(
-                            updated,
-                            status = if (met) "COMPLETED" else "EARLY_FINISH",
-                            actualSeconds = baseState.phaseElapsedSeconds,
-                            effectiveSeconds = baseState.effectiveSeconds,
-                            prefix = if (met) Loc.tr("达标，") else "",
-                        )
+                        if (met) {
+                            aiEpoch += 1
+                            _state.value = updated
+                            finishCurrentPhase(
+                                updated,
+                                status = "COMPLETED",
+                                actualSeconds = baseState.phaseElapsedSeconds,
+                                effectiveSeconds = baseState.effectiveSeconds,
+                                prefix = Loc.tr("达标，"),
+                            )
+                        } else {
+                            // The extension could not be granted (last round / extend count used up /
+                            // budget gone / stale or low HR). Never cut the round short because of a
+                            // rejected extension: keep the current target and let it run to its cap.
+                            val why = when {
+                                baseState.currentIndex == lastHardIndex -> Loc.tr("最后一轮不追加，保持当前目标")
+                                baseState.aiExtendCount >= AI_MAX_EXTENDS_PER_ROUND -> Loc.tr("本轮追加次数已用完，保持当前目标")
+                                budgetLeft <= 0 -> Loc.tr("本场高强时长预算已用完，保持当前目标")
+                                else -> Loc.tr("心率读数不新鲜或未在有效区，本次不追加，保持当前目标")
+                            }
+                            val held = updated.copy(
+                                aiDecision = ui.copy(label = Loc.tr("未追加"), headline = why, say = why),
+                                aiMessages = (updated.aiMessages.dropLast(1) + ui.copy(label = Loc.tr("未追加"), headline = why, say = why)).takeLast(40),
+                                aiChat = updated.aiChat.map {
+                                    if (it.id == chatCard.id) it.copy(label = Loc.tr("未追加"), headline = why, text = why, say = why) else it
+                                },
+                            )
+                            _state.value = held
+                            if (!baseState.isPaused) app.voiceCoach.announce(why)
+                        }
                     }
                 }
                 "shorten" -> {
-                    val cut = abs(effectiveDecision.addSeconds).coerceIn(5, minOf(15, workLimitNow))
+                    val cut = abs(effectiveDecision.addSeconds).coerceIn(5, workLimitNow)
                     val newTarget = (baseState.aiTargetSeconds - cut).coerceAtLeast(1)
                     val next = updated.copy(
                         aiTargetSeconds = newTarget,
@@ -3121,6 +3364,21 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
             roundRecoverySec = roundRecSec,
         )
         val drop = s.lastHardPeakBpm?.let { p -> s.currentBpm?.let { p - it } }
+        // What kind of session this plan is, so the coach prompt never mixes HIIT and aerobic rules.
+        val hasHard = s.plan.any { it.zone == ZoneSlot.HARD }
+        val hasAerobic = s.plan.any { it.zone == ZoneSlot.AEROBIC }
+        val sessionKind = when {
+            hasHard && hasAerobic -> "mixed"
+            hasHard -> "hiit"
+            hasAerobic -> "aerobic"
+            else -> "easy"
+        }
+        val fixedAero = isAero && s.aiFollow.aerobicFixedDuration
+        val aeroExtendRoom = if (isAero && !fixedAero) {
+            val capMax = phase.durationSeconds * AI_AEROBIC_MAX_TEMPLATE_PCT / 100
+            val sessionLeft = (AI_AEROBIC_SESSION_EXTEND_CAP_SECONDS - aerobicSessionExtendedSeconds).coerceAtLeast(0)
+            minOf((capMax - s.aerobicCapSeconds).coerceAtLeast(0), sessionLeft)
+        } else 0
         return AiChatContext(
             templateName = s.templateName,
             zone = zoneKey(s),
@@ -3148,6 +3406,10 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
             history = chatHistory.toList(),
             userMessage = userText,
             proactiveReason = proactiveReason,
+            sessionKind = sessionKind,
+            aerobicFixedDuration = fixedAero,
+            aerobicExtendRoomSec = aeroExtendRoom,
+            aerobicWalkRemainingSec = if (isAero) s.aerobicWalkRemaining else 0,
         )
     }
 
@@ -3329,6 +3591,22 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
             }
         }
         val roundDetail = lines.drop(roundLineStart).joinToString("\n")
+        // Aerobic ceiling: only ever lowered (2–AI_AEROBIC_CEILING_STEP_MAX points, floor = low + 3),
+        // session-wide. Handled here as a policy change so planRevision / saved zone snapshots
+        // pick it up like the other session-wide adjustments.
+        if (adj.aerobicCeilingDrop > 0 && s.current.zone == ZoneSlot.AEROBIC) {
+            val aero = s.effectiveZones.first { it.slot == ZoneSlot.AEROBIC }
+            val cur = aero.highPct
+            val floor = aero.lowPct + 3
+            val new = (cur - adj.aerobicCeilingDrop).coerceAtLeast(floor)
+            if (new < cur) {
+                policy = policy.copy(aerobicHighPct = new)
+                lines += Loc.tr("有氧上限 {0}% → {1}%（本场有效）", cur, new)
+                applied++
+            } else {
+                lines += Loc.tr("有氧上限已到下限（不低于 {0}%）", floor)
+            }
+        }
         if (newPlan != s.plan) {
             val hardAfter = newPlan.filter { it.zone == ZoneSlot.HARD }.sumOf { it.durationSeconds }
             lines += Loc.tr("计划总时长 {0} → {1} · 高强总时长 {2}（上限 {3}）", formatMinSec(s.totalDurationSeconds), formatMinSec(newPlan.sumOf { it.durationSeconds }), formatMinSec(hardAfter + s.aiSessionAddedSeconds), formatMinSec(hardTimeCapTotal()))
@@ -3379,6 +3657,60 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
                 } else {
                     lines += Loc.tr("恢复上限已到最长 {0}，不再延长", formatMinSec(bounds.last))
                 }
+            } else if (phase.zone == ZoneSlot.AEROBIC) {
+                val fixed = s.fixedAerobic
+                if (adj.aerobicTargetPct != null) {
+                    if (fixed) {
+                        lines += Loc.tr("固定时长模式不改有效目标")
+                    } else {
+                        val pct = adj.aerobicTargetPct.coerceIn(50, 99)
+                        val oldTarget = s.aiTargetSeconds
+                        val newTarget = Math.round(oldTarget * pct / 100.0).toInt().coerceAtLeast(s.effectiveSeconds + 1)
+                        if (newTarget < oldTarget) {
+                            lines += Loc.tr("有氧有效目标 {0} → {1}（{2}%）", formatMinSec(oldTarget), formatMinSec(newTarget), pct)
+                        } else {
+                            lines += Loc.tr("有氧有效目标保持不变（{0}）", formatMinSec(oldTarget))
+                        }
+                    }
+                }
+                if (adj.aerobicExtendSec > 0) {
+                    if (fixed) {
+                        lines += Loc.tr("固定时长模式不追加用时")
+                    } else {
+                        val add = adj.aerobicExtendSec.coerceIn(AI_AEROBIC_EXTEND_MIN_SECONDS, AI_AEROBIC_EXTEND_MAX_SECONDS)
+                        val capMax = phase.durationSeconds * AI_AEROBIC_MAX_TEMPLATE_PCT / 100
+                        val sessionLeft = (AI_AEROBIC_SESSION_EXTEND_CAP_SECONDS - aerobicSessionExtendedSeconds).coerceAtLeast(0)
+                        val addCap = minOf(add, (capMax - s.aerobicCapSeconds).coerceAtLeast(0), sessionLeft)
+                        if (addCap >= AI_AEROBIC_EXTEND_MIN_SECONDS) {
+                            val addTarget = Math.round(addCap * s.aiFollow.targetPct / 100.0).toInt().coerceAtLeast(1)
+                            lines += Loc.tr("有氧加时 {0}：上限 {1} → {2}，目标 {3} → {4}", formatMinSec(addCap), formatMinSec(s.aerobicCapSeconds), formatMinSec(s.aerobicCapSeconds + addCap), formatMinSec(s.aiTargetSeconds), formatMinSec(s.aiTargetSeconds + addTarget))
+                        } else {
+                            lines += Loc.tr("有氧不能再加时（已达本场 125% / 加时上限）")
+                        }
+                    }
+                }
+                if (adj.aerobicWalkSec > 0) {
+                    if (fixed) {
+                        lines += Loc.tr("固定时长模式不能插走步")
+                    } else {
+                        val secs = adj.aerobicWalkSec.coerceIn(AI_AEROBIC_WALK_MIN_SECONDS, AI_AEROBIC_WALK_MAX_SECONDS)
+                        val canWalk = aerobicWalksThisPhase < AI_AEROBIC_WALKS_PER_PHASE &&
+                            (s.phaseElapsedSeconds - aerobicLastWalkAt) >= AI_AEROBIC_WALK_GAP_SECONDS &&
+                            s.aerobicWalkRemaining == 0
+                        if (canWalk) {
+                            lines += Loc.tr("插入步行恢复 {0}", formatMinSec(secs))
+                        } else {
+                            lines += Loc.tr("现在不能插走步（本阶段已走 2 次 / 间隔不足 5 分钟）")
+                        }
+                    }
+                }
+                if (adj.finishCurrent || adj.shortenCurrentSec > 0) {
+                    lines += if (fixed) {
+                        Loc.tr("固定时长模式不改时长，按模板时间结束，不会提前收")
+                    } else {
+                        Loc.tr("建议现在结束本段，将显示选择卡片由你决定结束还是继续")
+                    }
+                }
             }
         }
         if (adj.endWorkout) lines += Loc.tr("建议结束本次训练（会再让你确认一次）")
@@ -3402,6 +3734,11 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
             blockRoundsTotal = planChange.blockRoundsTotalAfter
         }
         aiPolicyUsed = planChange.policy
+        val newAeroHigh = planChange.policy.aerobicHighPct
+        if (newAeroHigh != null && newAeroHigh != s0.aiPolicy.aerobicHighPct) {
+            val before = s0.effectiveZones.first { it.slot == ZoneSlot.AEROBIC }.highPct
+            if (newAeroHigh < before) recentAiAdjustments += Loc.tr("有氧上限 −{0} 点", before - newAeroHigh)
+        }
         if (structuralChange) {
             // A structural plan/policy change invalidates any other pending confirmation card
             // and any in-flight checkpoint request built against the old plan.
@@ -3433,6 +3770,7 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
             aiChat = if (structuralChange) expirePendingCards(s0.aiChat) else s0.aiChat,
         )
         var phaseEnded = false
+        var createdOffer = false
         val samePhase = st.currentIndex == phaseIndex
         val zone = st.current.zone
         if (samePhase && zone == ZoneSlot.HARD) {
@@ -3522,19 +3860,6 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
             }
         } else if (samePhase && zone == ZoneSlot.AEROBIC) {
             val phase = st.current
-            if (adj.aerobicCeilingDrop > 0) {
-                val curHigh = st.effectiveZones.first { it.slot == ZoneSlot.AEROBIC }.highPct
-                val floor = st.effectiveZones.first { it.slot == ZoneSlot.AEROBIC }.lowPct + 3
-                val newHigh = (curHigh - adj.aerobicCeilingDrop).coerceAtLeast(floor)
-                if (newHigh < curHigh) {
-                    st = st.copy(aiPolicy = st.aiPolicy.copy(aerobicHighPct = newHigh), aiSource = "AI")
-                    lines += Loc.tr("有氧上限 {0}% → {1}%（本场有效）", curHigh, newHigh)
-                    recentAiAdjustments += Loc.tr("有氧上限 −{0} 点", curHigh - newHigh)
-                    applied++
-                } else {
-                    lines += Loc.tr("有氧上限已到下限（不低于 {0}%）", floor)
-                }
-            }
             if (st.fixedAerobic && (adj.aerobicTargetPct != null || adj.aerobicExtendSec > 0 || adj.aerobicWalkSec > 0)) {
                 lines += Loc.tr("固定时长模式不改目标、不追加用时；可以直接放慢或步行")
             }
@@ -3602,26 +3927,115 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
             }
             val wantsFinish = adj.finishCurrent || adj.shortenCurrentSec > 0
             if (wantsFinish) {
-                aiEpoch += 1
-                phaseEnded = true
-                val met = !st.fixedAerobic && st.effectiveSeconds >= st.aiTargetSeconds
-                finishCurrentPhase(
-                    st.copy(aiSource = "AI"),
-                    status = if (met) "COMPLETED" else "EARLY_FINISH",
-                    actualSeconds = st.phaseElapsedSeconds,
-                    effectiveSeconds = st.effectiveSeconds,
-                    prefix = if (met) Loc.tr("达标，") else Loc.tr("提前收，"),
-                )
-                lines += Loc.tr("提前结束有氧，进入冷身")
-                recentAiAdjustments += Loc.tr("提前结束有氧")
-                applied++
+                // Ending a steady-state aerobic phase is always the user's call: turn the coach's
+                // suggestion into an offer instead of finishing the phase directly.
+                if (st.fixedAerobic) {
+                    lines += Loc.tr("固定时长模式不改时长，按模板时间结束，不会提前收")
+                } else if (st.aiAerobicOffer == null) {
+                    val phase = st.current
+                    val target = st.aiTargetSeconds
+                    val effective = st.effectiveSeconds
+                    val cap = st.aerobicCapSeconds
+                    val targetMet = effective >= target
+                    val capMax = phase.durationSeconds * AI_AEROBIC_MAX_TEMPLATE_PCT / 100
+                    val userCapMax = phase.durationSeconds * AI_AEROBIC_USER_CAP_TEMPLATE_PCT / 100
+                    val capLimit = if (targetMet) maxOf(capMax, userCapMax) else userCapMax
+                    val sessionLimit = if (targetMet) AI_AEROBIC_SESSION_EXTEND_CAP_SECONDS
+                    else AI_AEROBIC_USER_SESSION_EXTEND_CAP_SECONDS
+                    val sessionLeft = (sessionLimit - aerobicSessionExtendedSeconds).coerceAtLeast(0)
+                    val room = minOf((capLimit - cap).coerceAtLeast(0), sessionLeft)
+                    val wantedSec = if (targetMet) 180 else aerobicCapExtendNeeded((target - effective).coerceAtLeast(0), st.aiFollow.targetPct)
+                    val extendSec = minOf(wantedSec, room).coerceAtLeast(0)
+                    val canExtend = extendSec >= AI_AEROBIC_EXTEND_MIN_SECONDS
+                    val targetPct = st.aiFollow.targetPct.coerceIn(60, 100)
+                    val addTargetSec = if (canExtend && targetMet) {
+                        Math.round(extendSec * targetPct / 100.0).toInt().coerceAtLeast(1)
+                    } else 0
+                    val newTarget = target + addTargetSec
+                    val newCap = cap + extendSec
+                    val newPct = Math.round(newTarget * 100.0 / phase.durationSeconds.coerceAtLeast(1)).toInt()
+                    val headline = if (targetMet) Loc.tr("AI 建议现在结束本段")
+                    else Loc.tr("AI 建议现在结束本段（有效还差 {0}）", formatMinSec((target - effective).coerceAtLeast(0)))
+                    val say = if (canExtend) Loc.tr("要现在结束本段，还是继续练？") else Loc.tr("要现在结束本段吗？")
+                    val atMillis = System.currentTimeMillis()
+                    val ui = AiDecisionUi(
+                        zone = "aerobic",
+                        rounds = phase.totalRounds ?: 0,
+                        round = phase.roundIndex ?: 0,
+                        label = Loc.tr("待你选择"),
+                        headline = headline,
+                        say = say,
+                        source = "AI",
+                        latencyMs = 0L,
+                        checkpointLabel = Loc.tr("聊天建议"),
+                        atMillis = atMillis,
+                    )
+                    val secondaryText = if (canExtend) Loc.tr("继续练（最长延到 {0}）", formatMinSec(newCap)) else null
+                    val optionLines = listOfNotNull(
+                        Loc.tr("建议：{0}", Loc.tr("结束本段")),
+                        Loc.tr("选项 1：{0}", Loc.tr("结束本段")),
+                        secondaryText?.let { Loc.tr("选项 2：{0}", it) },
+                    )
+                    val chatId = nextChatId()
+                    val card = AiChatItem(
+                        id = chatId,
+                        role = "ai",
+                        kind = "checkpoint",
+                        source = "AI",
+                        label = Loc.tr("待你选择"),
+                        text = headline,
+                        headline = headline,
+                        say = say,
+                        latencyMs = 0L,
+                        checkpointLabel = Loc.tr("聊天建议"),
+                        zone = "aerobic",
+                        execLines = optionLines,
+                        atMillis = atMillis,
+                    )
+                    val offer = AerobicOffer(
+                        chatId = chatId,
+                        checkpoint = if (targetMet) "aerobic_target" else "aerobic_cap",
+                        phaseIndex = phaseIndex,
+                        epoch = aiEpoch,
+                        planRev = planRevision,
+                        source = "AI",
+                        recommendExtend = false,
+                        extendSec = extendSec,
+                        addTargetSec = addTargetSec,
+                        oldTargetSec = target,
+                        newTargetSec = newTarget,
+                        oldCapSec = cap,
+                        newCapSec = newCap,
+                        newTargetPct = newPct,
+                        templateSec = phase.durationSeconds,
+                        headline = headline,
+                        say = say,
+                        reason = null,
+                        latencyMs = 0L,
+                        atMillis = atMillis,
+                        effectiveSec = effective,
+                        capOnly = !targetMet,
+                    )
+                    st = st.copy(
+                        aiDecision = ui,
+                        aiMessages = (st.aiMessages + ui).takeLast(40),
+                        aiChat = (st.aiChat + card).takeLast(80),
+                        aiAerobicOffer = offer,
+                        aiUnread = if (chatPanelOpen) 0 else st.aiUnread + 1,
+                    )
+                    createdOffer = true
+                    applied++
+                    lines += Loc.tr("建议现在结束本段，已显示选择卡片，由你决定结束还是继续")
+                } else {
+                    lines += Loc.tr("已有待选择卡片，请先在卡片上选择")
+                }
             }
         } else if (!samePhase) {
             val hadCurrent = adj.shortenCurrentSec > 0 || adj.extendCurrentSec > 0 || adj.finishCurrent ||
                 adj.extendRecoverySec > 0 || adj.aerobicWalkSec > 0 || adj.aerobicExtendSec > 0
             if (hadCurrent) lines += Loc.tr("刚才那一轮已经结束，本轮相关的调整没有执行")
         }
-        if (st.aiAerobicOffer != null && (structuralChange || st.currentIndex != phaseIndex ||
+        if (!createdOffer && st.aiAerobicOffer != null && (structuralChange || st.currentIndex != phaseIndex ||
             st.aiTargetSeconds != s0.aiTargetSeconds || st.aerobicCapSeconds != s0.aerobicCapSeconds)) {
             st = expireAerobicOffer(st, Loc.tr("训练状态已变化，这次选择已失效"))
         }
@@ -3662,9 +4076,113 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
 
         val nextIndex = s.currentIndex + 1
         if (nextIndex >= s.plan.size) {
-            completeSession(earlyExit = false)
+            // Never save and leave on its own: every mode asks 结束 / 继续锻炼 first.
+            offerPlanEnded(s)
             return
         }
+        enterPhase(s, nextIndex, prefix)
+    }
+
+    /**
+     * The planned workout has finished. Stop the clock and let the user choose: 结束并保存 or
+     * 继续锻炼 (append one more round / segment). Applies to standard, smart and AI modes alike.
+     */
+    private fun offerPlanEnded(s: WorkoutState.Active) {
+        aiEpoch += 1
+        pendingChatActions.clear()
+        val total = recordedRecords.sumOf { it.actualDurationSeconds }
+        val ended = s.copy(
+            planEnded = true,
+            planEndContinueText = continuationLabel(s),
+            elapsedSeconds = total,
+            aiThinking = false,
+            aiPendingCheckpoint = null,
+            aiChatBusy = false,
+            aiChat = if (s.aiAerobicOffer != null) {
+                updateOfferCard(
+                    s.aiChat,
+                    s.aiAerobicOffer.chatId,
+                    Loc.tr("已结束"),
+                    listOf(Loc.tr("本段已结束，计划已完成")),
+                )
+            } else {
+                expirePendingCards(s.aiChat)
+            },
+            aiAerobicOffer = null,
+        )
+        _state.value = ended
+        // No draft write here: the current phase is already recorded, and writing again would
+        // add a phantom INTERRUPTED record to the crash-recovery draft.
+        app.voiceCoach.announce(Loc.tr("计划已完成，要结束本次训练，还是继续练？"))
+    }
+
+    /** User chose 结束并保存 on the "计划已完成" prompt. */
+    fun finishPlanEnded() {
+        if (isSaving) return
+        val s = _state.value as? WorkoutState.Active ?: return
+        if (!s.planEnded) return
+        completeSession(earlyExit = false)
+    }
+
+    /** User chose 继续锻炼 on the "计划已完成" prompt: append one more round / segment. */
+    fun continueAfterPlanEnded() {
+        if (isSaving) return
+        val s = _state.value as? WorkoutState.Active ?: return
+        if (!s.planEnded) return
+        val extra = continuationPhases(s)
+        if (extra.isEmpty()) {
+            finishPlanEnded()
+            return
+        }
+        val oldSize = s.plan.size
+        val newPlan = s.plan + extra
+        plan = newPlan
+        lastHardIndex = plan.indexOfLast { it.zone == ZoneSlot.HARD }
+        planRevision += 1
+        aiEpoch += 1
+        pendingChatActions.clear()
+        val resumed = s.copy(
+            plan = newPlan,
+            totalDurationSeconds = newPlan.sumOf { it.durationSeconds },
+            planEnded = false,
+            planEndContinueText = "",
+            isPaused = false,
+            segments = buildSegments(),
+        )
+        _state.value = resumed
+        enterPhase(resumed, oldSize, prefix = Loc.tr("继续，"))
+    }
+
+    /** What 继续锻炼 appends: one more HIIT round, 5 min aerobic, or 5 min of the last phase. */
+    private fun continuationPhases(s: WorkoutState.Active): List<PlanPhase> {
+        val lastHardIdx = s.plan.indexOfLast { it.zone == ZoneSlot.HARD }
+        if (lastHardIdx >= 0) {
+            val hard = s.plan[lastHardIdx]
+            val rec = s.plan.drop(lastHardIdx + 1).firstOrNull { it.zone == ZoneSlot.RECOVERY }
+            val out = mutableListOf(PlanPhase(name = hard.name, zone = ZoneSlot.HARD, durationSeconds = hard.durationSeconds))
+            if (rec != null) out += PlanPhase(name = rec.name, zone = ZoneSlot.RECOVERY, durationSeconds = rec.durationSeconds)
+            return out
+        }
+        val aero = s.plan.lastOrNull { it.zone == ZoneSlot.AEROBIC }
+        if (aero != null) {
+            return listOf(PlanPhase(name = aero.name, zone = ZoneSlot.AEROBIC, durationSeconds = CONTINUE_AEROBIC_SECONDS))
+        }
+        val last = s.plan.lastOrNull() ?: return emptyList()
+        return listOf(PlanPhase(name = last.name, zone = last.zone, durationSeconds = CONTINUE_EASY_SECONDS))
+    }
+
+    private fun continuationLabel(s: WorkoutState.Active): String {
+        val extra = continuationPhases(s)
+        if (extra.isEmpty()) return Loc.tr("继续锻炼")
+        return if (extra.size >= 2) {
+            Loc.tr("继续锻炼（再来一轮：{0} + 恢复 {1}）", formatMinSec(extra[0].durationSeconds), formatMinSec(extra[1].durationSeconds))
+        } else {
+            Loc.tr("继续锻炼（再练 {0} {1}）", formatMinSec(extra[0].durationSeconds), Loc.tr(extra[0].name))
+        }
+    }
+
+    /** Moves the running workout into [nextIndex] of the current plan. */
+    private fun enterPhase(s: WorkoutState.Active, nextIndex: Int, prefix: String = "") {
         val next = s.plan[nextIndex]
         // AI follow: a fresh initial target for the next hard phase (70% for the first hard bout
         // of the session, 80% later, 75% for short bouts); a recovery phase may carry a +15 s
@@ -4071,8 +4589,12 @@ class WorkoutExecutionViewModel(application: Application) : AndroidViewModel(app
         }
     }
 
-    private fun isSafetyHigh(bpm: Int?, maxHr: Int): Boolean =
-        bpm != null && bpm * 100 >= maxHr * AI_SAFETY_PEAK_PCT
+    /** Safety ceiling %HRmax: 97 %, or the user's own red-zone ceiling when they set it higher. */
+    private fun safetyPeakPct(zones: List<ZoneRange>): Int =
+        maxOf(AI_SAFETY_PEAK_PCT, zones.first { it.slot == ZoneSlot.HARD }.highPct)
+
+    private fun isSafetyHigh(bpm: Int?, maxHr: Int, peakPct: Int): Boolean =
+        bpm != null && bpm * 100 >= maxHr * peakPct
 
     private fun recoveryConditionMet(
         bpm: Int?,

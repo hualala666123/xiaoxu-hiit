@@ -72,15 +72,51 @@ object AiPromptBuilder {
     private fun effectiveMaxHr(s: WorkoutSession, settingMaxHr: Int): Int =
         s.maxHrUsed.takeIf { it > 0 } ?: settingMaxHr.takeIf { it > 0 } ?: 180
 
+    /** "hiit" (hard/recovery intervals) | "aerobic" (steady-state only) | "mixed" | "easy". */
+    private fun sessionKindOf(d: WorkoutSessionWithDetails): String {
+        val zones = d.phaseRecords.mapNotNull { ZoneSlot.fromKey(it.zoneKey) }
+        val hasHard = zones.any { it == ZoneSlot.HARD }
+        val hasAerobic = zones.any { it == ZoneSlot.AEROBIC }
+        return when {
+            hasHard && hasAerobic -> "mixed"
+            hasHard -> "hiit"
+            hasAerobic -> "aerobic"
+            else -> "easy"
+        }
+    }
+
+    private fun sessionKindLabel(kind: String): String = when (kind) {
+        "hiit" -> "HIIT 间歇训练"
+        "aerobic" -> "稳态有氧训练"
+        "mixed" -> "混合训练（HIIT 间歇 + 稳态有氧）"
+        else -> "轻松训练（热身 / 冷身）"
+    }
+
+    private fun recentKindLabel(list: List<WorkoutSessionWithDetails>): String {
+        val kinds = list.map { sessionKindOf(it) }.toSet()
+        return when {
+            kinds == setOf("hiit") -> " HIIT 训练"
+            kinds == setOf("aerobic") -> "稳态有氧训练"
+            kinds.any { it == "hiit" || it == "mixed" } && kinds.any { it == "aerobic" || it == "mixed" } ->
+                "训练（含 HIIT 间歇与稳态有氧）"
+            else -> "训练"
+        }
+    }
+
     fun analyzeSession(details: WorkoutSessionWithDetails, settingMaxHr: Int): AiPreparedPrompt {
+        val kind = sessionKindOf(details)
         val prompt = buildString {
-            append("请分析我这次 HIIT 训练记录，用中文回答。\n")
+            append("请分析我这次训练记录（训练类型：${sessionKindLabel(kind)}），用中文回答。\n")
             append("【训练记录】\n")
             append(sessionBlock(details, settingMaxHr))
             append("\n请给出：\n")
-            append("1) 这次完成质量、强度是否合适；\n")
-            append("2) 哪几轮或哪个阶段需要调整；\n")
-            append("3) 下一次训练的具体建议（模板、时长或区间怎么改）。\n")
+            append(
+                when (kind) {
+                    "aerobic" -> "1) 这次稳态有氧的完成质量：有效在区时长、目标达成和心率控制是否合适；\n2) 哪个阶段需要调整（目标、最长时长、心率偏高或偏低）；\n3) 下一次训练的具体建议（模板、时长或心率区间怎么改）。\n"
+                    "hiit" -> "1) 这次 HIIT 的完成质量、高强度强度是否合适；\n2) 哪几轮或哪个阶段需要调整（每轮用时、恢复、心率达标）；\n3) 下一次训练的具体建议（模板、时长或区间怎么改）。\n"
+                    else -> "1) 这次训练（按记录里的训练类型分开看 HIIT 间歇与稳态有氧）完成质量、强度是否合适；\n2) 哪几轮或哪个阶段需要调整；\n3) 下一次训练的具体建议（模板、时长或区间怎么改）。\n"
+                },
+            )
             append("要求：简洁、分点回答，不做医学诊断。")
         }
         return AiPreparedPrompt("分析这次训练", sessionFields(details), prompt)
@@ -102,14 +138,14 @@ object AiPromptBuilder {
             AiConfirmField("个人参数", "年龄 $age 岁 · 最大心率 $settingMaxHr bpm"),
         )
         val prompt = buildString {
-            append("请帮我总结我最近 $count 次 HIIT 训练（按时间从新到旧），用中文回答。\n")
+            append("请帮我总结我最近 $count 次${recentKindLabel(list)}（按时间从新到旧），用中文回答。\n")
             append("【个人参数】年龄 $age 岁，当前最大心率设置 $settingMaxHr bpm。\n")
             list.forEachIndexed { idx, d ->
                 append("\n[${idx + 1}]\n")
                 append(sessionBlock(d, settingMaxHr))
             }
             append("\n请给出：\n")
-            append("1) 整体趋势（完成度、心率、恢复、每轮用时变化）；\n")
+            append("1) 整体趋势（按每条记录的训练类型分别看：HIIT 看完成度、每轮用时与恢复，稳态有氧看有效在区达成与心率控制）；\n")
             append("2) 训练量和强度是否合适、有没有过度训练迹象；\n")
             append("3) 下一步建议（模板选择、每周频率、区间或恢复参数调整）。\n")
             append("要求：简洁、分点回答，不做医学诊断。")
@@ -346,6 +382,7 @@ object AiPromptBuilder {
         today: String,
     ): String = buildString {
         append("你是「小栩HIIT」App 里的 AI 教练，擅长分析间歇训练和稳态有氧记录、总结趋势，以及按用户目标定制和调整训练模板。")
+        append("分析或讨论某次训练时，先看记录里的「训练类型」：HIIT 间歇训练看高强度有效达标、每轮用时、恢复回落与 AI 调整；稳态有氧训练看有效在区时长 / 目标达成、心率控制与心率变化（只有心率、没有配速 / 功率时不要断定生理性心率漂移）；混合训练把 HIIT 间歇和稳态有氧两部分分开评价。不要把稳态有氧记录说成 HIIT，也不要用高强度轮次的标准评价有氧阶段。")
         append("请始终用 " + Loc.aiLanguageName() + " 回复用户，简洁回答、分点表述、结论先行（包括分析结论与模板说明；模板 JSON 的字段名保持英文）。不要做医学诊断；涉及疾病、胸痛、头晕等情况时建议就医。")
         append("今天是 $today。\n")
 
@@ -473,6 +510,7 @@ object AiPromptBuilder {
         val stays = staysOf(d, bands)
         return buildString {
             append("模板：${s.templateName}（${modeLabel(s)}）\n")
+            append("训练类型：${sessionKindLabel(sessionKindOf(d))}\n")
             if (s.templateSummary.isNotBlank()) append("结构：${s.templateSummary}\n")
             append("时间：${formatDateTimeFull(s.startedAt)}\n")
             append("完成：${sessionStatusText(s)} · 总时长 ${formatMinSec(s.durationSeconds)}\n")

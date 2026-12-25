@@ -89,6 +89,21 @@ const val AI_AEROBIC_EXTEND_MIN_SECONDS = 60
 const val AI_AEROBIC_EXTEND_MAX_SECONDS = 300
 const val AI_AEROBIC_MAX_TEMPLATE_PCT = 125
 const val AI_AEROBIC_SESSION_EXTEND_CAP_SECONDS = 900
+/** User-approved "keep going" at the aerobic cap may extend beyond the AI limits (safety bound). */
+const val AI_AEROBIC_USER_CAP_TEMPLATE_PCT = 200
+const val AI_AEROBIC_USER_SESSION_EXTEND_CAP_SECONDS = 1800
+
+/**
+ * Wall-clock seconds to add to the aerobic cap so the remaining effective target can still be
+ * accumulated at the configured [targetPct] (rounded up to whole minutes, with a small buffer).
+ */
+fun aerobicCapExtendNeeded(remainingEffectiveSec: Int, targetPct: Int): Int {
+    val remaining = remainingEffectiveSec.coerceAtLeast(0)
+    if (remaining == 0) return 0
+    val pct = targetPct.coerceIn(50, 100)
+    val raw = remaining * 100.0 / pct + 30.0
+    return (Math.ceil(raw / 60.0).toInt() * 60).coerceAtLeast(AI_AEROBIC_EXTEND_MIN_SECONDS)
+}
 const val AI_AEROBIC_WALK_MIN_SECONDS = 30
 const val AI_AEROBIC_WALK_MAX_SECONDS = 120
 const val AI_AEROBIC_WALKS_PER_PHASE = 2
@@ -165,12 +180,13 @@ data class AiFollowSettings(
 
 /**
  * AI-follow rule constants, tuned against the interval-training evidence:
- *  - HR lags 60–90 s, so the first hard bout of a session gets a lower target (70%);
- *  - short bouts (< 2 min) never reliably reach 85% HRmax, so they use an 80% threshold and a
- *    lower target instead of chasing time in zone;
+ *  - HR lags 60–90 s, so the first hard bout of a session may be cut short by the coach;
  *  - after a hard effort a 25 bpm drop is only "good", not recovered, so early exit needs 30 bpm
  *    and at least half of the template recovery;
  *  - AI additions are capped per session so a template cannot silently balloon.
+ *
+ * User-configured thresholds and targets are always honored as set (clamped only into the
+ * user's own red zone); the app never silently substitutes a lower threshold or target.
  */
 const val AI_RECOVERY_DROP_BPM = 30
 const val AI_RECOVERY_STABLE_SECONDS = 15
@@ -178,12 +194,6 @@ const val AI_RECOVERY_STABLE_SECONDS = 15
 const val AI_SAFETY_PEAK_PCT = 97
 const val AI_SAFETY_PEAK_SECONDS = 5
 
-/** Phases shorter than this are treated as short intervals (lower threshold, lower target). */
-const val AI_SHORT_PHASE_SECONDS = 120
-const val AI_SHORT_THRESHOLD_PCT = 80
-const val AI_SHORT_TARGET_PCT = 75
-/** First hard bout of the session starts lower because heart rate is slow to rise. */
-const val AI_FIRST_ROUND_TARGET_PCT = 70
 /** Total extra work AI may add across one whole session (kept for the per-phase budget check). */
 const val AI_SESSION_EXTEND_BUDGET_SECONDS = 60
 /** How many times AI may extend the same hard phase (checkpoints + chat). */
@@ -210,25 +220,22 @@ private fun roundTo5(seconds: Int): Int = ((seconds + 2) / 5) * 5
 fun aiInitialTarget(durationSeconds: Int, targetPct: Int): Int =
     smartTargetSeconds(durationSeconds, targetPct)
 
-/** Threshold actually used for a hard phase: shorter bouts use at most 80% HRmax. */
+/**
+ * Threshold actually used for a hard phase: exactly the user's configured threshold (clamped
+ * only into the user's own red zone). Short intervals no longer get a hidden 80 % override.
+ */
 fun aiEffectiveThresholdPct(
-    templateSeconds: Int,
+    @Suppress("UNUSED_PARAMETER") templateSeconds: Int,
     settings: AiFollowSettings,
     zones: List<ZoneRange>,
-): Int {
-    val base = settings.effectivePct(zones)
-    return if (templateSeconds < AI_SHORT_PHASE_SECONDS) minOf(base, AI_SHORT_THRESHOLD_PCT) else base
-}
+): Int = settings.effectivePct(zones)
 
-/** Target percentage for a hard phase: first bout 70%, later 80% (short bouts 75%). */
-fun aiTargetPctFor(templateSeconds: Int, settings: AiFollowSettings, isFirstHard: Boolean): Int {
-    val later = if (templateSeconds < AI_SHORT_PHASE_SECONDS) {
-        minOf(settings.targetPct, AI_SHORT_TARGET_PCT)
-    } else {
-        settings.targetPct
-    }
-    return if (isFirstHard) minOf(AI_FIRST_ROUND_TARGET_PCT, later) else later
-}
+/** Target percentage for a hard phase: always the user's configured 初始目标. */
+fun aiTargetPctFor(
+    @Suppress("UNUSED_PARAMETER") templateSeconds: Int,
+    settings: AiFollowSettings,
+    @Suppress("UNUSED_PARAMETER") isFirstHard: Boolean,
+): Int = settings.targetPct.coerceIn(60, 100)
 
 /** Initial effective-time target for a hard phase (before any AI adjustment). */
 fun aiInitialTarget(templateSeconds: Int, settings: AiFollowSettings, isFirstHard: Boolean): Int =
@@ -349,12 +356,10 @@ data class SmartSettings(
     }
 }
 
-/** Allowed range for the smart-mode threshold: normally 80–95%, trimmed to the current red zone. */
+/** Allowed range for the effective threshold: the user's current red (hard) zone, nothing hidden. */
 fun effectiveThresholdBounds(zones: List<ZoneRange>): IntRange {
     val hard = normalizeZones(zones).first { it.slot == ZoneSlot.HARD }
-    val minPct = maxOf(80, hard.lowPct).coerceAtMost(hard.highPct)
-    val maxPct = minOf(95, hard.highPct).coerceAtLeast(minPct)
-    return minPct..maxPct
+    return hard.lowPct..hard.highPct
 }
 
 /** A qualifying but already counted reading preserves the streak without adding time. */

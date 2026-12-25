@@ -85,6 +85,7 @@ import dev.bri.polarbear.workout.aiHardCapSeconds
 import dev.bri.polarbear.workout.aiInitialTarget
 import dev.bri.polarbear.workout.aiMinRecoverySeconds
 import dev.bri.polarbear.workout.aiRecoveryAdjustLimit
+import dev.bri.polarbear.workout.isTimedShortInterval
 import dev.bri.polarbear.workout.templateSummaryLine
 import kotlinx.coroutines.delay
 
@@ -591,11 +592,15 @@ private fun ModeCard(
                     color = Ink2,
                 )
             } else {
-                val firstTarget = aiInitialTarget(hard.durationSeconds, aiFollow, isFirstHard = true)
-                val laterTarget = aiInitialTarget(hard.durationSeconds, aiFollow, isFirstHard = false)
-                val cap = aiHardCapSeconds(hard.durationSeconds, aiFollow)
+                val previewText = if (isTimedShortInterval(hard)) {
+                    Loc.tr("短间歇 {0}：按模板计时切段，不设有效目标、不追加时长；心率只用于观察和保护。", formatMinSec(hard.durationSeconds))
+                } else {
+                    val targetSec = aiInitialTarget(hard.durationSeconds, aiFollow, isFirstHard = false)
+                    val cap = aiHardCapSeconds(hard.durationSeconds, aiFollow)
+                    Loc.tr("高强度每轮目标 {0}（模板 {1} 的 {2}%），单段最长 {3}。", formatMinSec(targetSec), formatMinSec(hard.durationSeconds), aiFollow.targetPct, formatMinSec(cap))
+                }
                 Text(
-                    Loc.tr("高强度首轮 {0}、之后 {1}（模板 {2}），单段最长 {3}。", formatMinSec(firstTarget), formatMinSec(laterTarget), formatMinSec(hard.durationSeconds), formatMinSec(cap)),
+                    previewText,
                     fontSize = 11.sp,
                     lineHeight = 17.sp,
                     color = Ink2,

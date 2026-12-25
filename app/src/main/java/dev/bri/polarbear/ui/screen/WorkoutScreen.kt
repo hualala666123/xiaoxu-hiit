@@ -106,9 +106,11 @@ import dev.bri.polarbear.ui.theme.ZoneBlueText
 import dev.bri.polarbear.ui.theme.ZoneGreen
 import dev.bri.polarbear.ui.theme.ZoneGreenBg
 import dev.bri.polarbear.ui.theme.ZoneGreenDark
+import dev.bri.polarbear.ui.theme.ZoneGray
 import dev.bri.polarbear.ui.theme.ZoneRed
 import dev.bri.polarbear.ui.theme.ZoneRedBg
 import dev.bri.polarbear.ui.theme.ZoneRedDark
+import dev.bri.polarbear.ui.theme.ZoneTeal
 import dev.bri.polarbear.ui.theme.ZoneTealDark
 import dev.bri.polarbear.util.formatMinSec
 import dev.bri.polarbear.viewmodel.AerobicOffer
@@ -122,9 +124,11 @@ import dev.bri.polarbear.viewmodel.nextAiCheckpointHint
 import dev.bri.polarbear.workout.AI_RECOVERY_DROP_BPM
 import dev.bri.polarbear.workout.ZoneSlot
 import dev.bri.polarbear.workout.aiInitialTarget
+import dev.bri.polarbear.workout.isTimedShortInterval
 import dev.bri.polarbear.workout.aiRecoveryAdjustLimit
 import dev.bri.polarbear.workout.aiRecoveryCapFor
 import dev.bri.polarbear.workout.aiScaledTarget
+import dev.bri.polarbear.workout.buildAerobicBands
 import dev.bri.polarbear.workout.defaultZoneRanges
 import dev.bri.polarbear.workout.normalizeZones
 import dev.bri.polarbear.workout.smartTargetSeconds
@@ -196,6 +200,8 @@ fun WorkoutScreen(
             onChooseAerobicOffer = viewModel::chooseAerobicOffer,
             onChatOpen = viewModel::onChatPanelOpen,
             onChatClose = viewModel::onChatPanelClose,
+            onFinishPlan = viewModel::finishPlanEnded,
+            onContinuePlan = viewModel::continueAfterPlanEnded,
         )
         is WorkoutState.Finished -> {
             Box(Modifier.fillMaxSize().background(Paper))
@@ -327,10 +333,12 @@ private fun ActiveContent(
     onChooseAerobicOffer: (Boolean) -> Unit,
     onChatOpen: () -> Unit,
     onChatClose: () -> Unit,
+    onFinishPlan: () -> Unit,
+    onContinuePlan: () -> Unit,
 ) {
     var showEndDialog by rememberSaveable { mutableStateOf(false) }
     var showAiLog by rememberSaveable { mutableStateOf(false) }
-    BackHandler { showEndDialog = true }
+    BackHandler { if (!state.planEnded) showEndDialog = true }
     LaunchedEffect(showAiLog) {
         if (showAiLog) onChatOpen() else onChatClose()
     }
@@ -544,6 +552,33 @@ private fun ActiveContent(
             },
         )
     }
+
+    // Every mode stops here when the plan is finished: the user decides 结束 or 继续锻炼.
+    if (state.planEnded) {
+        AlertDialog(
+            onDismissRequest = onContinuePlan,
+            containerColor = Paper,
+            title = { Text(Loc.tr("本次训练计划已完成"), fontSize = 17.sp, fontWeight = FontWeight.Medium, color = Ink) },
+            text = {
+                Text(
+                    Loc.tr("已完成 {0}，记录还没保存。要结束本次训练，还是继续锻炼？", formatMinSec(state.elapsedSeconds)),
+                    fontSize = 14.sp,
+                    lineHeight = 21.sp,
+                    color = Ink2,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = onFinishPlan) {
+                    Text(Loc.tr("结束并保存"), color = ZoneRedDark, fontWeight = FontWeight.Medium)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onContinuePlan) {
+                    Text(state.planEndContinueText.ifBlank { Loc.tr("继续锻炼") }, color = Ink, fontWeight = FontWeight.Medium)
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -753,7 +788,7 @@ private fun SmartRecoveryRows(state: WorkoutState.Active, slot: ZoneSlot) {
                 text = if (state.isAi) {
                     Loc.tr("最长 {0}", formatMinSec(state.aiTargetSeconds))
                 } else {
-                    Loc.tr("最长 {0}", formatMinSec(state.remainingSeconds))
+                    Loc.tr("剩余 {0}", formatMinSec(state.remainingSeconds))
                 },
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Medium,
@@ -852,12 +887,13 @@ private fun SmartAerobicRows(state: WorkoutState.Active, slot: ZoneSlot) {
             state.currentBpm == null -> Pill(Loc.tr("等待心率"), Ink2, CardBg2)
             state.zoneStatus == ZoneStatus.TOO_LOW -> Pill(Loc.tr("⏸ 不计时 · 心率偏慢"), ZoneAmberText, ZoneAmberBg)
             state.zoneStatus == ZoneStatus.TOO_HIGH -> Pill(Loc.tr("▲ 偏高 · 不计时"), ZoneAmberText, ZoneAmberBg)
-            state.isAi -> Pill(Loc.tr("● 在有效区 · 累计中"), ZoneGreenDark, ZoneGreenBg)
+            state.aiAerobicOffer != null && remaining > 0 -> Pill(Loc.tr("⏸ 已到最长 · 等你选择"), ZoneAmberText, ZoneAmberBg)
             else -> Pill(Loc.tr("● 在有效区 · 累计中"), ZoneTealDark, slot.lightBg)
         }
         Spacer(Modifier.weight(1f))
         Text(
             text = when {
+                state.aiAerobicOffer != null && remaining > 0 -> Loc.tr("还差 {0}", formatMinSec(remaining))
                 state.aiAerobicOffer != null -> Loc.tr("已达标 · 等你选择")
                 remaining > 0 -> Loc.tr("还差 {0}", formatMinSec(remaining))
                 else -> Loc.tr("已达标，等待检查")
@@ -876,7 +912,8 @@ private fun SmartAerobicRows(state: WorkoutState.Active, slot: ZoneSlot) {
             text = if (state.isAi && adjust != 0) {
                 Loc.tr("原目标 {0} → {1}（AI 可调）", formatMinSec(state.aiInitialSeconds), formatMinSec(target))
             } else {
-                Loc.tr("目标 {0}（模板 {1}%） · 最长 {2}", formatMinSec(target), state.aiFollow.targetPct, formatMinSec(state.aerobicCapNow))
+                val targetPct = if (state.isAi) state.aiFollow.targetPct else state.smart.targetPct
+                Loc.tr("目标 {0}（模板 {1}%） · 最长 {2}", formatMinSec(target), targetPct, formatMinSec(state.aerobicCapNow))
             },
             fontSize = 11.sp,
             lineHeight = 16.sp,
@@ -1379,7 +1416,11 @@ private fun AerobicOfferCard(offer: AerobicOffer, onChoose: (Boolean) -> Unit) {
             )
             Spacer(Modifier.weight(1f))
             Text(
-                text = if (offer.recommendExtend) Loc.tr("建议加时") else Loc.tr("建议结束"),
+                text = when {
+                    offer.recommendExtend && offer.capOnly -> Loc.tr("建议继续")
+                    offer.recommendExtend -> Loc.tr("建议加时")
+                    else -> Loc.tr("建议结束")
+                },
                 fontSize = 10.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = if (offer.recommendExtend) ZoneBlueDark else ZoneAmberText,
@@ -1394,6 +1435,14 @@ private fun AerobicOfferCard(offer: AerobicOffer, onChoose: (Boolean) -> Unit) {
             Text("“${offer.say}”", fontSize = 12.sp, lineHeight = 18.sp, color = Ink2)
         }
         val question = when {
+            offer.capOnly && offer.recommendExtend -> Loc.tr(
+                "已到最长时长，有效还差 {0}。继续练到达标（最长延长到 {1}），还是现在结束？",
+                formatMinSec(offer.remainingSec), formatMinSec(offer.newCapSec),
+            )
+            offer.capOnly && offer.canExtend -> Loc.tr(
+                "是否结束本段，还是继续练（最长延长到 {0}）？", formatMinSec(offer.newCapSec),
+            )
+            offer.capOnly -> Loc.tr("已到最长时长，有效还差 {0}。现在结束吗？", formatMinSec(offer.remainingSec))
             offer.recommendExtend -> Loc.tr(
                 "是否把有效目标从 {0} 提高到 {1}（模板的 {2}%）？",
                 formatMinSec(offer.oldTargetSec), formatMinSec(offer.newTargetSec), offer.newTargetPct,
@@ -1417,7 +1466,12 @@ private fun AerobicOfferCard(offer: AerobicOffer, onChoose: (Boolean) -> Unit) {
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = if (offer.recommendExtend) Loc.tr("同意，继续") else Loc.tr("结束本次"),
+                    text = when {
+                        offer.recommendExtend && offer.capOnly -> Loc.tr("继续练")
+                        offer.recommendExtend -> Loc.tr("同意，继续")
+                        offer.capOnly -> Loc.tr("结束本段")
+                        else -> Loc.tr("结束本次")
+                    },
                     fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1,
                 )
             }
@@ -1433,13 +1487,21 @@ private fun AerobicOfferCard(offer: AerobicOffer, onChoose: (Boolean) -> Unit) {
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = if (offer.recommendExtend) Loc.tr("就此结束") else Loc.tr("再练 {0}", formatMinSec(offer.extendSec)),
+                        text = when {
+                            offer.recommendExtend && offer.capOnly -> Loc.tr("结束本段")
+                            offer.recommendExtend -> Loc.tr("就此结束")
+                            offer.capOnly -> Loc.tr("继续练")
+                            else -> Loc.tr("再练 {0}", formatMinSec(offer.extendSec))
+                        },
                         fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Ink2, maxLines = 1,
                     )
                 }
             }
         }
-        Text(Loc.tr("点按钮前不会加时或结束"), fontSize = 10.sp, color = Ink3)
+        Text(
+            text = if (offer.capOnly) Loc.tr("不点按钮不会结束本段") else Loc.tr("点按钮前不会加时或结束"),
+            fontSize = 10.sp, color = Ink3,
+        )
     }
 }
 
@@ -1888,7 +1950,11 @@ private fun AiCoachSheet(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = Loc.tr("训练中想问什么、觉得累、想加 / 减一轮，都可以跟我说。\n我会按你的心率数据当场调整后面的安排。"),
+                            text = if (state.current.zone == ZoneSlot.AEROBIC) {
+                                Loc.tr("训练中想问什么、觉得累、想走一走或加时，都可以跟我说。\n我会按你的心率数据当场调整。")
+                            } else {
+                                Loc.tr("训练中想问什么、觉得累、想加 / 减一轮，都可以跟我说。\n我会按你的心率数据当场调整后面的安排。")
+                            },
                             fontSize = 12.sp,
                             lineHeight = 19.sp,
                             color = Ink3,
@@ -1931,8 +1997,9 @@ private fun AiCoachSheet(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        val aerobicChips = state.plan.any { it.zone == ZoneSlot.AEROBIC } && state.plan.none { it.zone == ZoneSlot.HARD }
-                        val chips = if (aerobicChips && state.current.zone == ZoneSlot.AEROBIC) {
+                        // Chips follow the current phase, not the template: a mixed plan can be in
+                        // its aerobic phase, and HIIT chips like "再加一轮" make no sense there.
+                        val chips = if (state.current.zone == ZoneSlot.AEROBIC) {
                             listOf(Loc.tr("有点累"), Loc.tr("还行"), Loc.tr("腿有点酸"), Loc.tr("还有多久"), Loc.tr("直接冷身"))
                         } else {
                             listOf(Loc.tr("太累了"), Loc.tr("还行"), Loc.tr("慢一点"), Loc.tr("直接冷身"), Loc.tr("再加一轮"), Loc.tr("还有几轮"))
@@ -2115,8 +2182,20 @@ private fun HrCard(state: WorkoutState.Active, bleState: BleUiState) {
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            zones.forEach { zr ->
-                LegendItem(zr.slot.bandColor, zr.pctLabel())
+            if (state.current.zone == ZoneSlot.AEROBIC) {
+                // Only the bands drawn on the aerobic gauge: easy / effective target / above.
+                buildAerobicBands(zones, state.maxHr).forEach { band ->
+                    when {
+                        band.slot == ZoneSlot.EASY -> LegendItem(band.color, Loc.tr("{0} 热身", band.label))
+                        band.slot == ZoneSlot.AEROBIC -> LegendItem(band.color, Loc.tr("{0} 有效", band.label))
+                        band.color == ZoneGray -> Unit
+                        else -> LegendItem(band.color, Loc.tr("{0} 偏高", band.label))
+                    }
+                }
+            } else {
+                zones.forEach { zr ->
+                    LegendItem(zr.slot.bandColor, zr.pctLabel())
+                }
             }
         }
     }
@@ -2145,7 +2224,12 @@ private fun ChartCard(state: WorkoutState.Active) {
             Row(
                 modifier = Modifier.width(15.dp).height(9.dp).clip(RoundedCornerShape(2.dp)),
             ) {
-                listOf(ZoneGreen, ZoneRed, ZoneBlue).forEach { c ->
+                val planColors = if (state.current.zone == ZoneSlot.AEROBIC) {
+                    listOf(ZoneGreen, ZoneTeal, ZoneRed)
+                } else {
+                    listOf(ZoneGreen, ZoneRed, ZoneBlue)
+                }
+                planColors.forEach { c ->
                     Box(Modifier.weight(1f).fillMaxHeight().background(c))
                 }
             }
@@ -2191,11 +2275,20 @@ private fun NextRow(state: WorkoutState.Active) {
             when {
                 state.isAi && next.zone == ZoneSlot.HARD -> {
                     val roundPrefix = next.roundIndex?.let { Loc.tr("第 {0} 轮 · ", it) } ?: ""
-                    val target = aiInitialTarget(next.durationSeconds, state.aiFollow, nextIsFirstHard)
-                    Loc.tr("{0}{1} · 初始目标 {2}", roundPrefix, Loc.tr(next.name), formatMinSec(target))
+                    if (isTimedShortInterval(next)) {
+                        Loc.tr("{0}{1} · 计时 {2}", roundPrefix, Loc.tr(next.name), formatMinSec(next.durationSeconds))
+                    } else {
+                        val target = aiScaledTarget(
+                            aiInitialTarget(next.durationSeconds, state.aiFollow, nextIsFirstHard),
+                            state.aiPolicy.targetScalePct,
+                        )
+                        Loc.tr("{0}{1} · 初始目标 {2}", roundPrefix, Loc.tr(next.name), formatMinSec(target))
+                    }
                 }
-                state.isAi && next.zone == ZoneSlot.RECOVERY ->
-                    Loc.tr("{0} · 上限 {1}（AI 可 ±{2} 秒）", Loc.tr(next.name), formatMinSec(next.durationSeconds), aiRecoveryAdjustLimit(next.durationSeconds, state.aiFollow))
+                state.isAi && next.zone == ZoneSlot.RECOVERY -> {
+                    val cap = aiRecoveryCapFor(next.durationSeconds, 0, state.aiFollow, state.aiPolicy.recoveryPct)
+                    Loc.tr("{0} · 上限 {1}（AI 可 ±{2} 秒）", Loc.tr(next.name), formatMinSec(cap), aiRecoveryAdjustLimit(next.durationSeconds, state.aiFollow))
+                }
                 state.isSmart && next.zone == ZoneSlot.HARD -> {
                     val roundPrefix = next.roundIndex?.let { Loc.tr("第 {0} 轮 · ", it) } ?: ""
                     Loc.tr("{0}{1} · 累计 {2}", roundPrefix, Loc.tr(next.name), formatMinSec(smartTargetSeconds(next.durationSeconds, state.smart.targetPct)))

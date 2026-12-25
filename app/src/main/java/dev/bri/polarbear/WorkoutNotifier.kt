@@ -80,7 +80,7 @@ object WorkoutNotifier {
                         formatMinSec(state.recoveryStableTargetSeconds) +
                         (if (state.isPaused) Loc.tr("（已暂停）") else "")
                 )
-                .setContentText(Loc.tr("{0} · 最长 {1} · {2}", bpm, formatMinSec(state.remainingSeconds), nextText))
+                .setContentText(Loc.tr("{0} · 剩余 {1} · {2}", bpm, formatMinSec(state.remainingSeconds), nextText))
                 .setSubText(Loc.tr(state.templateName))
                 .build()
         }

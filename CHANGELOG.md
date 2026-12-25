@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.14.1] - 2026-12-25
+
+### Fixed
+- **AI coach chat proposals during a steady-state aerobic phase were silently dropped**: when the model answered with `confirm=true` (e.g. "要插 1 分钟走步吗？" / "目标降两成？"), the confirmation preview had no aerobic branch, so no confirm buttons appeared and the adjustment was never applied. The preview now lists aerobic target / extend / walk / finish changes, and confirming applies them (finish still only opens the user choice card). Creating that finish choice card is now counted as an applied adjustment instead of showing "未执行".
+- **Aerobic ceiling lowered via chat was not saved with the session**: `aerobic_ceiling_drop` is now handled as a session-wide policy change (bumps the plan revision, updates the saved zone snapshot, recorded in the adjustment history).
+- **AI hard round could be cut short when an extension was rejected**: at the "有效时间没跟上" (lagging) checkpoint, an `extend` reply that could not be granted (last round / extend count used up / budget gone / stale HR) was converted to `finish` and ended the round at the target time; it now degrades to `hold` so the round runs to its cap. A rejected extension in the AI callback likewise keeps the current target instead of ending the round early.
+- **AI single-step shorten ignored the configured adjustment limit**: `shorten` was capped at 15 s in the prompt, parser and engine; it now uses the user's "高强度：追加 / 提前收" limit (still bounded by 25 % of the phase).
+- **Aerobic offer card could have no "keep going" option**: when the HR reading was momentarily stale or a walk break was running at the target checkpoint, the card only offered "结束本次". The "再练 N 分钟" option is now shown whenever there is room; choosing it re-checks freshness / walking and keeps the card open with a reason if not yet possible.
+- **Smart mode aerobic row showed the AI target percentage** instead of the smart-mode "达标线" percentage; smart-mode recovery row and notification said "最长" for the countdown (now "剩余").
+- **Next-phase preview ignored session adjustments**: the next hard round now shows the scaled target and the next recovery the scaled cap (including `target_scale_pct` / `recovery_pct` from the AI coach).
+- **Home preview for short intervals**: AI follow preview now states that ≤60 s hard phases are timed by the template instead of showing a target percentage that the engine does not use.
+- **Continue-after-plan now resumes immediately** even if the last phase was finished while paused.
+
+## [1.14.0] - 2026-12-25
+
+### Added
+- **"本次训练计划已完成" prompt in every mode (standard / smart / AI)**: when the last phase finishes, the app no longer saves and leaves on its own. It stops the clock and asks the user to choose **结束并保存** or **继续锻炼**. Continuing appends one more HIIT round (same hard + recovery as the last round), 5 minutes of aerobic, or 5 minutes of the last phase, and the prompt appears again when that extra segment ends. Reaching the aerobic cap still creates the 结束本段 / 继续练 choice card first.
+- **AI coach chat prompts now branch on training type**: the in-workout coach prompt is built separately for steady-state aerobic, HIIT interval (hard / recovery), warm-up / cool-down in a HIIT plan, and warm-up / cool-down in a pure aerobic plan; the data block only contains the fields of the current type (no HIIT thresholds / rounds / budget during aerobic, no aerobic fields during HIIT), and the aerobic prompt states that `finish_current` only opens a user choice card. The post-workout analysis / recent-summary prompts and the global coach system prompt also read the session's training type (HIIT / steady-state aerobic / mixed) instead of calling everything HIIT; local-history tool descriptions were updated to match.
+- AI follow quick chips and the empty chat hint now follow the current phase (aerobic phase in a mixed plan no longer offers "再加一轮").
+
+### Fixed
+- **Configured AI-follow values were silently overridden**: the effective HR threshold no longer drops to a hidden 80 % for phases shorter than 2 minutes, the initial target no longer drops to 70 % on the first hard round or 75 % on short intervals, and the threshold bounds now follow the user's own red zone instead of a fixed 80–95 % window. A threshold or target set to e.g. 95 % is now used exactly as set (clamped only into the user's red zone).
+- **Hidden 95 % trigger in the proactive coach check-in**: the "心率已到上限" check-in now fires at the user's (or AI-lowered) ceiling instead of also firing at a hard-coded 95 % HRmax.
+- **Local safety cut now respects a higher user ceiling**: the 5-second peak guard uses 97 % HRmax, or the user's red-zone ceiling when it is set higher than 97 %.
+
 ## [1.13.4] - 2026-12-23
 
 ### Added
