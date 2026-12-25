@@ -4,7 +4,7 @@
 
 **围绕 Polar H10 胸带的深度心率训练 Android App —— 轻量、专注、本地优先**
 
-[![Release](https://img.shields.io/badge/release-v1.13.4-2C2C2A.svg)](https://github.com/hualala666123/xiaoxu-hiit/releases/tag/v1.13.4) [![Download APK](https://img.shields.io/badge/download-APK%20v1.13.4-639922.svg)](https://github.com/hualala666123/xiaoxu-hiit/releases/download/v1.13.4/Xiaoxu-HIIT-1.13.4.apk) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Release](https://img.shields.io/badge/release-v1.14.1-2C2C2A.svg)](https://github.com/hualala666123/xiaoxu-hiit/releases/tag/v1.14.1) [![Download APK](https://img.shields.io/badge/download-APK%20v1.14.1-639922.svg)](https://github.com/hualala666123/xiaoxu-hiit/releases/download/v1.14.1/Xiaoxu-HIIT-1.14.1.apk) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0-7F52FF.svg)](https://kotlinlang.org/) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84.svg)](https://www.android.com/) [![Jetpack Compose](https://img.shields.io/badge/Jetpack-Compose-4285F4.svg)](https://developer.android.com/jetpack/compose) [![BLE Heart Rate](https://img.shields.io/badge/BLE-Heart%20Rate%200x180D-E24B4A.svg)](#设备兼容性) [![ECG: Polar H10](https://img.shields.io/badge/ECG-Polar%20H10%20only-0E9384.svg)](#心电图-ecg实验性仅支持博能-polar-h10)
 
@@ -145,7 +145,7 @@
 
 ## 下载与安装
 
-- 最新安装包：[Release v1.13.4 · Xiaoxu-HIIT-1.13.4.apk](https://github.com/hualala666123/xiaoxu-hiit/releases/download/v1.13.4/Xiaoxu-HIIT-1.13.4.apk)
+- 最新安装包：[Release v1.14.1 · Xiaoxu-HIIT-1.14.1.apk](https://github.com/hualala666123/xiaoxu-hiit/releases/download/v1.14.1/Xiaoxu-HIIT-1.14.1.apk)
 - 运行要求：Android 8.0+（minSdk 26），需要蓝牙 BLE 与一台标准 BLE 心率设备（心率带，或开启心率广播的手表 / 手环）；心电图 ECG 仅支持博能 Polar H10；AI 功能需要自备 DeepSeek API Key 和网络
 - 版本变更见 [CHANGELOG.md](CHANGELOG.md)
 
